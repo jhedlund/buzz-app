@@ -150,6 +150,9 @@ if that desktop app is up and running.
   pages. A visible plugin page may handle the reload in place. Change the key
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
+- **Closing the window** on Windows keeps Buzz and its agents running in the
+  notification area. Click its icon there to reopen Buzz; right-click it and
+  choose **Quit Buzz** to quit.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
