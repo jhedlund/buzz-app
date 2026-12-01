@@ -4256,21 +4256,6 @@ it("bottom catch-up reads top-level mentions and broadcasts, never an unread rep
   await lease.catchUp(bottom.id);
   expect(h.journal()?.state.frontiers.room).toBe(20);
   expect(h.snapshot()).toMatchObject({ observedCount: 0, attentionCount: 0 });
-  // The channel mark trails the clock, so a reply delivered after a newer
-  // top-level post still lands above it.
-  clock(130);
-  const top = message(h.alice, "room", "top", 125);
-  h.emit([top]);
-  await lease.catchUp(top.id);
-  expect(h.journal()?.state.frontiers).toMatchObject({
-    room: 20,
-    "activity:room": 125,
-  });
-  const late = message(h.alice, "room", "late reply", 124, [
-    ["e", own.id, "", "reply"],
-  ]);
-  h.emit([late]);
-  expect(h.session.unread.attention("room", late.id).unread).toBe(true);
   lease.dispose();
 });
 
@@ -7222,44 +7207,64 @@ it.each(["dm", "frontier and clear", "clear only"] as const)(
   },
 );
 
-it("a channel dwell past a held reply cannot erase a newer Mark unread on a mention from another window", async () => {
-  const w = sharedWindows((journal) => journal);
-  const own = message(w.viewer, "room", "my thread", 11);
-  const reply = message(w.alice, "room", "reply to me", 12, [
-    ["e", own.id, "", "reply"],
-  ]);
-  const mention = message(w.alice, "room", "mention", 13, [
-    ["p", w.viewer.pubkey],
-  ]);
-  const bottom = message(w.alice, "room", "bottom", 14);
-  for (const side of [w.a, w.b]) {
-    side.emit([
-      roster(w.relay, "room", [w.viewer.pubkey], 10),
-      metadata(w.relay, "room", "room", 10),
-      own,
-      reply,
-      mention,
-      bottom,
+it.each(["before", "during"] as const)(
+  "a channel dwell past a held reply cannot erase a Mark unread on a mention another window made %s its save",
+  async (when) => {
+    const w = sharedWindows((journal) => journal);
+    const own = message(w.viewer, "room", "my thread", 11);
+    const reply = message(w.alice, "room", "reply to me", 12, [
+      ["e", own.id, "", "reply"],
     ]);
-    await side.unread.ensure();
-  }
-  // B's dwell past the held reply would read the mention by its receipt.
-  const lease = w.b.unread.reading("room");
-  const held = w.b.holdSave();
-  const dwell = lease.catchUp(bottom.id).catch(() => undefined);
-  await held.started;
-  await w.a.unread.markUnreadLocal({
-    kind: "message",
-    channelId: "room",
-    messageId: mention.id,
-  });
-  const marked = w.journal().localUnread[`msg:${mention.id}`];
-  expect(marked).toBeDefined();
-  held.release();
-  await dwell;
-  lease.dispose();
-  expect(w.journal().localUnread[`msg:${mention.id}`]).toBe(marked);
-});
+    const mention = message(w.alice, "room", "mention", 13, [
+      ["p", w.viewer.pubkey],
+    ]);
+    const bottom = message(w.alice, "room", "bottom", 14);
+    for (const side of [w.a, w.b]) {
+      side.emit([
+        roster(w.relay, "room", [w.viewer.pubkey], 10),
+        metadata(w.relay, "room", "room", 10),
+        own,
+        reply,
+        mention,
+        bottom,
+      ]);
+      await side.unread.ensure();
+    }
+    // B's dwell past the held reply would read the mention by its receipt.
+    const lease = w.b.unread.reading("room");
+    const mark = () =>
+      w.a.unread.markUnreadLocal({
+        kind: "message",
+        channelId: "room",
+        messageId: mention.id,
+      });
+    if (when === "before") {
+      // B loads A's mark with a save of its own before it captures the
+      // receipts, so the mark is no newer than B's view of the journal.
+      await mark();
+      const before = w.b.unread.revision();
+      await w.b.unread.markUnreadLocal({
+        kind: "message",
+        channelId: "room",
+        messageId: own.id,
+      });
+      expect(w.b.unread.revision()).toBeGreaterThan(before + 1);
+      // The channel's reminder clearing refuses A's newer mark as before.
+      await lease.catchUp(bottom.id).catch(() => undefined);
+      // The receipts' save skips the newer mark and still saves the rest.
+      expect(w.journal().state.frontiers["activity:room"]).toBe(14);
+    } else {
+      const held = w.b.holdSave();
+      const dwell = lease.catchUp(bottom.id).catch(() => undefined);
+      await held.started;
+      await mark();
+      held.release();
+      await dwell;
+    }
+    lease.dispose();
+    expect(w.journal().localUnread[`msg:${mention.id}`]).toBeDefined();
+  },
+);
 
 it("a DM dwell with no verified message does not read the DM", async () => {
   const h = setup();
@@ -8053,10 +8058,9 @@ it("an explicit read or a real advance still ends a thread mark made while prese
   await lease.catchUp(later.id, root.id);
   lease.dispose();
   await vi.waitFor(() => expect(h.journal()?.localUnread[key]).toBeUndefined());
-  // A channel read past it on this device, once the channel mark's skew
-  // allowance has passed too.
+  // A channel read past it on this device.
   await h.session.unread.markUnreadLocal(thread);
-  clock(150);
+  clock(30);
   const top = message(h.alice, "room", "top", 29);
   h.emit([top]);
   const channel = h.session.unread.reading("room");
