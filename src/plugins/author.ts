@@ -210,6 +210,7 @@ export type {
   DetailsPolicy,
   DetailsPolicyContext,
   ThreadLabeler,
+  ThreadLabelSupport,
   ThreadRename,
   OutgoingMessage,
   SendGate,

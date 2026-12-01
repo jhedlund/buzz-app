@@ -1,4 +1,5 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
+import { createPortal } from "react-dom";
 import { NavigationItem } from "./NavigationItem";
 import { IconButton } from "./IconButton";
 import { Input } from "./Input";
@@ -12,6 +13,7 @@ import {
 import { XIcon } from "../icons";
 import { useScrollEdges } from "./useScrollEdges";
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -22,6 +24,7 @@ import {
   type ReactElement,
   isValidElement,
   type ComponentProps,
+  type RefObject,
 } from "react";
 import {
   derive,
@@ -510,6 +513,7 @@ function TabRename({
   onDone(name: string | undefined): void;
 }) {
   const noteId = useId();
+  const field = useRef<HTMLSpanElement>(null);
   const done = useRef(false);
   const initial = useRef(label);
   const finish = (input: HTMLInputElement, name: string | undefined) => {
@@ -523,7 +527,7 @@ function TabRename({
     if (input === document.activeElement) tab?.focus();
   };
   return (
-    <span className="buzz-tabs-rename">
+    <span ref={field} className="buzz-tabs-rename">
       <Input
         controlSize="sm"
         aria-label={shared ? "Thread name" : "Tab name"}
@@ -568,11 +572,51 @@ function TabRename({
         }}
       />
       {shared && (
-        <span id={noteId} className="buzz-tabs-rename-note">
+        <RenameNote id={noteId} anchor={field}>
           {shared} Press Enter to save.
-        </span>
+        </RenameNote>
       )}
     </span>
+  );
+}
+
+/** The rename's audience note, drawn in the document's top layer just under
+ * the field: the tab strip clips anything that overflows it. It never takes
+ * focus, so the field keeps it and Enter still saves. */
+function RenameNote({
+  id,
+  anchor,
+  children,
+}: {
+  id: string;
+  anchor: RefObject<HTMLElement | null>;
+  children: ReactNode;
+}) {
+  const [place, setPlace] = useState<{ top: number; left: number }>();
+  // After the commit: the field's own ref attaches after this note's layout
+  // effects would run.
+  useEffect(() => {
+    const update = () => {
+      const rect = anchor.current?.getBoundingClientRect();
+      if (rect) setPlace({ top: rect.bottom + 4, left: rect.left });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [anchor]);
+  return createPortal(
+    <span
+      id={id}
+      className="buzz-tabs-rename-note"
+      style={place ?? { visibility: "hidden" }}
+    >
+      {children}
+    </span>,
+    document.body,
   );
 }
 
