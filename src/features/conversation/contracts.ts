@@ -397,6 +397,17 @@ export type ThreadLabeler = Readonly<{
     rootId: string,
   ): string | undefined;
   subscribe(session: RelaySession, listener: () => void): () => void;
+  /** Optional: saves a thread's name where this plugin keeps it, so renaming
+   * a thread tab renames the thread itself. `name` is trimmed; "" clears it.
+   * Resolve once saved and reject to refuse: the host then keeps the name
+   * as the tab's own, on this device only. The first labeler, in
+   * contribution-key order, that offers `rename` handles every thread tab. */
+  rename?(
+    session: RelaySession,
+    channelId: string,
+    rootId: string,
+    name: string,
+  ): Promise<void>;
 }>;
 export type ConversationExtensions = Readonly<{
   attachments?: ContributionReader<AttachmentRenderer>;

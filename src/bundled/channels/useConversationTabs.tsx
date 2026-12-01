@@ -926,6 +926,24 @@ export function useConversationTabs({
     queries,
     tabState.tabs.some((tab) => tab.kind === "thread" && !tab.name),
   );
+  // A plugin that keeps thread names takes the rename; the tab's own name is
+  // dropped so the plugin's shows. Refused, the name stays the tab's own.
+  function renameThread(tab: Extract<Tab, { kind: "thread" }>, name: string) {
+    const writer = threadLabels.labelers.find(
+      (labeler) => typeof labeler.rename === "function",
+    );
+    if (!writer?.rename) return tabState.renameTab(tab.id, name);
+    let saving: Promise<void>;
+    try {
+      saving = Promise.resolve(
+        writer.rename(queries, tab.channelId, rootOfTab(tab), name.trim()),
+      );
+    } catch {
+      return tabState.renameTab(tab.id, name);
+    }
+    if (tab.name) tabState.renameTab(tab.id, "");
+    saving.catch(() => tabState.renameTab(tab.id, name));
+  }
   function threadLabel(tab: Extract<Tab, { kind: "thread" }>, name?: string) {
     if (tab.name) return tab.name;
     const rootId = rootOfTab(tab);
@@ -1045,7 +1063,7 @@ export function useConversationTabs({
       ...(tab.kind === "thread" && {
         attentionRequest: tab.attentionRequest,
         move: (delta: -1 | 1) => moveBy(tab, delta),
-        rename: (name: string) => tabState.renameTab(tab.id, name),
+        rename: (name: string) => renameThread(tab, name),
       }),
       ...(actions.length && { actions }),
       content: (
