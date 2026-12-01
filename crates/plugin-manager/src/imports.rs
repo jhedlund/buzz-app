@@ -737,6 +737,10 @@ fn git_failure(stderr: &str) -> String {
     };
     format!("Git could not read this repository: {stderr}{hint}")
 }
+/// Windows process creation flag: run without a console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 impl Git {
     fn new() -> Result<Self> {
         Ok(Self {
@@ -859,6 +863,13 @@ impl Git {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        // Buzz has no console on Windows, so each Git (and its SSH) would
+        // otherwise open a console window of its own.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         if self.retired.as_ref().is_some_and(|retired| retired()) {
             return Err("Repository authorization retired".into());
         }
@@ -908,8 +919,10 @@ impl Git {
             }
             #[cfg(windows)]
             {
+                use std::os::windows::process::CommandExt;
                 let _ = Command::new("taskkill")
                     .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .output();
             }
             let _ = child.kill();
