@@ -19065,6 +19065,22 @@ describe("large text paste", () => {
     await waitFor(() => expect(notice()).toBeNull());
   });
 
+  it("offers Paste inline only while its conversation is shown, keeping the offer when covered", async () => {
+    const h = await mountUploadComposer();
+    pasteText(h.input(), log);
+    await waitFor(() => expect(chips(h.form())).toHaveLength(1));
+    expect(
+      await screen.findByRole("dialog", { name: "Pasted as a text file" }),
+    ).toBeVisible();
+    act(() => h.present(false));
+    expect(notice()).toBeNull();
+    act(() => h.present(true));
+    expect(
+      await screen.findByRole("dialog", { name: "Pasted as a text file" }),
+    ).toBeVisible();
+    expect(chips(h.form())).toHaveLength(1);
+  });
+
   it("pastes a plain-text paste inline, however large", async () => {
     const h = await mountUploadComposer();
     pasteText(h.input(), log, true);
