@@ -580,12 +580,28 @@ function RenameNote({
   children: ReactNode;
 }) {
   const [place, setPlace] = useState<{ top: number; left: number }>();
+  const note = useRef<HTMLSpanElement>(null);
   // After the commit: the field's own ref attaches after this note's layout
   // effects would run.
   useEffect(() => {
+    // Kept inside the window: shifted left at the right edge, and above the
+    // field when there is no room below.
     const update = () => {
       const rect = anchor.current?.getBoundingClientRect();
-      if (rect) setPlace({ top: rect.bottom + 4, left: rect.left });
+      if (!rect) return;
+      const width = note.current?.offsetWidth ?? 0;
+      const height = note.current?.offsetHeight ?? 0;
+      const edge = 8;
+      const left = Math.max(
+        edge,
+        Math.min(rect.left, window.innerWidth - width - edge),
+      );
+      const below = rect.bottom + 4;
+      const top =
+        below + height + edge > window.innerHeight
+          ? Math.max(edge, rect.top - height - 4)
+          : below;
+      setPlace({ top, left });
     };
     update();
     window.addEventListener("resize", update);
@@ -597,6 +613,7 @@ function RenameNote({
   }, [anchor]);
   return createPortal(
     <span
+      ref={note}
       id={id}
       className="buzz-tabs-rename-note"
       style={place ?? { visibility: "hidden" }}

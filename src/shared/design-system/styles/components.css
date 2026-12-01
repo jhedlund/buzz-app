@@ -1329,7 +1329,7 @@
     z-index: 1000;
     pointer-events: none;
     width: max-content;
-    max-width: 20rem;
+    max-width: min(20rem, calc(100vw - 16px));
     padding: var(--space-1) var(--space-2);
     border-radius: var(--radius-control);
     background: var(--surface-popover);

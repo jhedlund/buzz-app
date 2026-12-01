@@ -1293,3 +1293,51 @@ test("a rename others will see names itself, says who sees it, and saves only on
   await user.keyboard("Launch plan{Enter}");
   expect(renamed).toHaveBeenCalledWith("Launch plan");
 });
+
+test("the shared-rename note stays inside the window at its right and bottom edges", async () => {
+  const user = userEvent.setup();
+  const rect = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("buzz-tabs-rename")
+        ? ({ left: 950, top: 740, bottom: 772, right: 1010 } as DOMRect)
+        : ({ left: 0, top: 0, bottom: 0, right: 0 } as DOMRect);
+    });
+  const width = vi
+    .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+    .mockReturnValue(320);
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(40);
+  window.innerWidth = 1024;
+  window.innerHeight = 800;
+  try {
+    render(
+      <PanelWorkspace
+        value="a"
+        select={() => {}}
+        items={[
+          {
+            id: "a",
+            label: "Root text",
+            rename: () => {},
+            renameShared: {
+              label: "Rename thread",
+              note: "Everyone in this channel sees this name.",
+            },
+            content: null,
+          },
+        ]}
+      />,
+    );
+    await user.dblClick(tab("Root text"));
+    const note = await screen.findByText(/Everyone in this channel/);
+    await vi.waitFor(() => expect(note.style.left).toBe(`${1024 - 320 - 8}px`));
+    // No room below: it sits above the field.
+    expect(note.style.top).toBe(`${740 - 40 - 4}px`);
+  } finally {
+    rect.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+  }
+});
