@@ -209,6 +209,7 @@ export type {
   ComposerDefault,
   DetailsPolicy,
   DetailsPolicyContext,
+  ThreadLabeler,
   OutgoingMessage,
   SendGate,
   TargetOpener,
