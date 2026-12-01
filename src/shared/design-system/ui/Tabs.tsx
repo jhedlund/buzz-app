@@ -1,4 +1,5 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
+import { createPortal } from "react-dom";
 import { NavigationItem } from "./NavigationItem";
 import { IconButton } from "./IconButton";
 import { Input } from "./Input";
@@ -12,6 +13,8 @@ import {
 import { XIcon } from "../icons";
 import { useScrollEdges } from "./useScrollEdges";
 import {
+  useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -19,6 +22,7 @@ import {
   type MouseEvent,
   type ReactNode,
   type ReactElement,
+  type RefObject,
 } from "react";
 
 /** A host action in a tab's menu. */
@@ -44,6 +48,9 @@ export type TabItem<Value extends string> = {
   onMove?: ((delta: -1 | 1) => void) | undefined;
   /** Double-click, F2 or the tab's menu edits its name; blank restores the default. */
   onRename?: ((name: string) => void) | undefined;
+  /** The rename reaches others: the menu entry reads `label`, the field
+   * shows `note`, and only Enter saves (leaving cancels). */
+  renameShared?: Readonly<{ label: string; note: string }> | undefined;
   /** Listed first in the tab's menu. */
   actions?: readonly TabAction[] | undefined;
 };
@@ -252,6 +259,7 @@ export function Tabs<Value extends string>({
               }
               onClose={item.onClose}
               onRename={item.onRename && (() => setRenaming(item.value))}
+              renameLabel={item.renameShared?.label}
             >
               {item.renderTab ? (
                 item.renderTab(tab)
@@ -277,6 +285,7 @@ export function Tabs<Value extends string>({
               {item.onRename && renaming === item.value && (
                 <TabRename
                   label={item.label}
+                  shared={item.renameShared?.note}
                   onDone={(name) => {
                     setRenaming(undefined);
                     if (name !== undefined) item.onRename?.(name);
@@ -360,6 +369,7 @@ export function TabMenu({
   actions,
   onClose,
   onRename,
+  renameLabel,
   closeAll,
   closeOthers,
   children,
@@ -368,6 +378,7 @@ export function TabMenu({
   actions: readonly TabAction[] | undefined;
   onClose: (() => void) | undefined;
   onRename: (() => void) | undefined;
+  renameLabel?: string | undefined;
   closeAll: (() => boolean) | undefined;
   /** This tab stays, so the menu returns focus to it. */
   closeOthers: (() => boolean) | undefined;
@@ -456,7 +467,9 @@ export function TabMenu({
             {action.label}
           </MenuItem>
         ))}
-        {onRename && <MenuItem onClick={onRename}>Rename tab</MenuItem>}
+        {onRename && (
+          <MenuItem onClick={onRename}>{renameLabel ?? "Rename tab"}</MenuItem>
+        )}
         {closeOthers && (
           <MenuItem onClick={closeOthers}>Close other tabs</MenuItem>
         )}
@@ -477,11 +490,16 @@ export function TabMenu({
 /** Edits a tab's name over the tab; Enter or leaving saves, Escape cancels. */
 function TabRename({
   label,
+  shared,
   onDone,
 }: {
   label: string;
+  /** Who sees the name; with it, leaving cancels instead of saving. */
+  shared?: string | undefined;
   onDone(name: string | undefined): void;
 }) {
+  const noteId = useId();
+  const field = useRef<HTMLSpanElement>(null);
   const done = useRef(false);
   const initial = useRef(label);
   const finish = (input: HTMLInputElement, name: string | undefined) => {
@@ -495,10 +513,11 @@ function TabRename({
     if (input === document.activeElement) tab?.focus();
   };
   return (
-    <span className="buzz-tabs-rename">
+    <span ref={field} className="buzz-tabs-rename">
       <Input
         controlSize="sm"
-        aria-label="Tab name"
+        aria-label={shared ? "Thread name" : "Tab name"}
+        aria-describedby={shared ? noteId : undefined}
         defaultValue={label}
         autoFocus
         // The field keeps its own text menu and middle-click paste rather than
@@ -508,7 +527,10 @@ function TabRename({
         onAuxClick={(event) => event.stopPropagation()}
         onFocus={(event) => event.currentTarget.select()}
         onBlur={(event) =>
-          finish(event.currentTarget, event.currentTarget.value)
+          finish(
+            event.currentTarget,
+            shared ? undefined : event.currentTarget.value,
+          )
         }
         onKeyDown={(event) => {
           // The tab list would take arrows, Home and End at either end of the
@@ -535,7 +557,69 @@ function TabRename({
           }
         }}
       />
+      {shared && (
+        <RenameNote id={noteId} anchor={field}>
+          {shared} Press Enter to save.
+        </RenameNote>
+      )}
     </span>
+  );
+}
+
+/** The rename's audience note, drawn in the document's top layer just under
+ * the field: the tab strip clips anything that overflows it. It never takes
+ * focus, so the field keeps it and Enter still saves. */
+function RenameNote({
+  id,
+  anchor,
+  children,
+}: {
+  id: string;
+  anchor: RefObject<HTMLElement | null>;
+  children: ReactNode;
+}) {
+  const [place, setPlace] = useState<{ top: number; left: number }>();
+  const note = useRef<HTMLSpanElement>(null);
+  // After the commit: the field's own ref attaches after this note's layout
+  // effects would run.
+  useEffect(() => {
+    // Kept inside the window: shifted left at the right edge, and above the
+    // field when there is no room below.
+    const update = () => {
+      const rect = anchor.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = note.current?.offsetWidth ?? 0;
+      const height = note.current?.offsetHeight ?? 0;
+      const edge = 8;
+      const left = Math.max(
+        edge,
+        Math.min(rect.left, window.innerWidth - width - edge),
+      );
+      const below = rect.bottom + 4;
+      const top =
+        below + height + edge > window.innerHeight
+          ? Math.max(edge, rect.top - height - 4)
+          : below;
+      setPlace({ top, left });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [anchor]);
+  return createPortal(
+    <span
+      ref={note}
+      id={id}
+      className="buzz-tabs-rename-note"
+      style={place ?? { visibility: "hidden" }}
+    >
+      {children}
+    </span>,
+    document.body,
   );
 }
 
