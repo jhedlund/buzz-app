@@ -921,7 +921,11 @@ export function useConversationTabs({
   // A name the person gave the tab here wins; then a plugin's name for the
   // thread (`ThreadLabeler`); then the thread's original message, which keeps
   // several open threads distinguishable.
-  const threadLabels = useThreadLabelers(extensions?.threadLabels, queries);
+  const threadLabels = useThreadLabelers(
+    extensions?.threadLabels,
+    queries,
+    tabState.tabs.some((tab) => tab.kind === "thread" && !tab.name),
+  );
   function threadLabel(tab: Extract<Tab, { kind: "thread" }>, name?: string) {
     if (tab.name) return tab.name;
     const rootId = rootOfTab(tab);

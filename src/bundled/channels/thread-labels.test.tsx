@@ -89,4 +89,65 @@ describe("thread labels", () => {
     view.unmount();
     expect(listening).toBe(0);
   });
+
+  it("orders labelers by contribution key, not by when they registered", () => {
+    const later = { ...labeler("b", () => "From b"), key: "p/b" };
+    const earlier = { ...labeler("a", () => "From a"), key: "p/a" };
+    const registered = [later, earlier];
+    const reader = { snapshot: () => registered, subscribe: () => () => {} };
+    function Tab() {
+      const { labelers } = useThreadLabelers(reader, session);
+      return <span>{pluginThreadLabel(labelers, session, "c", "r")}</span>;
+    }
+    expect(render(<Tab />).container.textContent).toBe("From a");
+  });
+
+  it("reads labels again once subscribed, catching a change it was never told about", () => {
+    let name = "Before";
+    const registered = [
+      labeler(
+        "titles",
+        () => name,
+        () => {
+          // The plugin's read lands while the host subscribes, and it sends
+          // no notice of its own.
+          name = "After";
+          return () => {};
+        },
+      ),
+    ];
+    const reader = { snapshot: () => registered, subscribe: () => () => {} };
+    function Tab() {
+      const { labelers } = useThreadLabelers(reader, session);
+      return <span>{pluginThreadLabel(labelers, session, "c", "r")}</span>;
+    }
+    expect(render(<Tab />).container.textContent).toBe("After");
+  });
+
+  it("subscribes only while some thread tab needs a label", () => {
+    let listening = 0;
+    const registered = [
+      labeler(
+        "titles",
+        () => "Name",
+        () => {
+          listening += 1;
+          return () => {
+            listening -= 1;
+          };
+        },
+      ),
+    ];
+    const reader = { snapshot: () => registered, subscribe: () => () => {} };
+    function Tabs({ active }: { active: boolean }) {
+      useThreadLabelers(reader, session, active);
+      return null;
+    }
+    const view = render(<Tabs active={false} />);
+    expect(listening).toBe(0);
+    view.rerender(<Tabs active />);
+    expect(listening).toBe(1);
+    view.rerender(<Tabs active={false} />);
+    expect(listening).toBe(0);
+  });
 });
