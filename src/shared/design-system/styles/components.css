@@ -1322,6 +1322,22 @@
   .buzz-tabs-rename > .buzz-input {
     width: 100%;
   }
+  /* A rename others will see says so, just under the field. */
+  .buzz-tabs-rename-note {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    inset-inline-start: 0;
+    z-index: 1;
+    width: max-content;
+    max-width: 20rem;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-control);
+    background: var(--surface-popover);
+    box-shadow: var(--shadow-panel);
+    color: var(--text-subtle);
+    font-size: var(--text-caption);
+    white-space: normal;
+  }
   @media (hover: hover) {
     .buzz-tabs-item:not(:hover, :focus-within)
       > [role="tab"][aria-selected="false"]

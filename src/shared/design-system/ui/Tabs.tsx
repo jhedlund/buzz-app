@@ -12,6 +12,7 @@ import {
 import { XIcon } from "../icons";
 import { useScrollEdges } from "./useScrollEdges";
 import {
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -44,6 +45,9 @@ export type TabItem<Value extends string> = {
   onMove?: ((delta: -1 | 1) => void) | undefined;
   /** Double-click, F2 or the tab's menu edits its name; blank restores the default. */
   onRename?: ((name: string) => void) | undefined;
+  /** The rename reaches others: the menu entry reads `label`, the field
+   * shows `note`, and only Enter saves (leaving cancels). */
+  renameShared?: Readonly<{ label: string; note: string }> | undefined;
   /** Listed first in the tab's menu. */
   actions?: readonly TabAction[] | undefined;
 };
@@ -252,6 +256,7 @@ export function Tabs<Value extends string>({
               }
               onClose={item.onClose}
               onRename={item.onRename && (() => setRenaming(item.value))}
+              renameLabel={item.renameShared?.label}
             >
               {item.renderTab ? (
                 item.renderTab(tab)
@@ -278,6 +283,7 @@ export function Tabs<Value extends string>({
               {item.onRename && renaming === item.value && (
                 <TabRename
                   label={item.label}
+                  shared={item.renameShared?.note}
                   onDone={(name) => {
                     setRenaming(undefined);
                     if (name !== undefined) item.onRename?.(name);
@@ -361,6 +367,7 @@ export function TabMenu({
   actions,
   onClose,
   onRename,
+  renameLabel,
   closeAll,
   closeOthers,
   children,
@@ -369,6 +376,7 @@ export function TabMenu({
   actions: readonly TabAction[] | undefined;
   onClose: (() => void) | undefined;
   onRename: (() => void) | undefined;
+  renameLabel?: string | undefined;
   closeAll: (() => boolean) | undefined;
   /** This tab stays, so the menu returns focus to it. */
   closeOthers: (() => boolean) | undefined;
@@ -457,7 +465,9 @@ export function TabMenu({
             {action.label}
           </MenuItem>
         ))}
-        {onRename && <MenuItem onClick={onRename}>Rename tab</MenuItem>}
+        {onRename && (
+          <MenuItem onClick={onRename}>{renameLabel ?? "Rename tab"}</MenuItem>
+        )}
         {closeOthers && (
           <MenuItem onClick={closeOthers}>Close other tabs</MenuItem>
         )}
@@ -478,11 +488,15 @@ export function TabMenu({
 /** Edits a tab's name over the tab; Enter or leaving saves, Escape cancels. */
 function TabRename({
   label,
+  shared,
   onDone,
 }: {
   label: string;
+  /** Who sees the name; with it, leaving cancels instead of saving. */
+  shared?: string | undefined;
   onDone(name: string | undefined): void;
 }) {
+  const noteId = useId();
   const done = useRef(false);
   const initial = useRef(label);
   const finish = (input: HTMLInputElement, name: string | undefined) => {
@@ -499,7 +513,8 @@ function TabRename({
     <span className="buzz-tabs-rename">
       <Input
         controlSize="sm"
-        aria-label="Tab name"
+        aria-label={shared ? "Thread name" : "Tab name"}
+        aria-describedby={shared ? noteId : undefined}
         defaultValue={label}
         autoFocus
         // The field keeps its own text menu and middle-click paste rather than
@@ -509,7 +524,10 @@ function TabRename({
         onAuxClick={(event) => event.stopPropagation()}
         onFocus={(event) => event.currentTarget.select()}
         onBlur={(event) =>
-          finish(event.currentTarget, event.currentTarget.value)
+          finish(
+            event.currentTarget,
+            shared ? undefined : event.currentTarget.value,
+          )
         }
         onKeyDown={(event) => {
           // The tab list would take arrows, Home and End at either end of the
@@ -536,6 +554,11 @@ function TabRename({
           }
         }}
       />
+      {shared && (
+        <span id={noteId} className="buzz-tabs-rename-note">
+          {shared} Press Enter to save.
+        </span>
+      )}
     </span>
   );
 }

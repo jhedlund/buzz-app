@@ -1256,3 +1256,40 @@ test("native Close from the main conversation leaves focus to a side tab that as
   expect(close).toHaveBeenCalledTimes(2);
   expect(composer).toHaveFocus();
 });
+
+test("a rename others will see names itself, says who sees it, and saves only on Enter", async () => {
+  const user = userEvent.setup();
+  const renamed = vi.fn();
+  render(
+    <PanelWorkspace
+      value="a"
+      select={() => {}}
+      items={[
+        {
+          id: "a",
+          label: "Root text",
+          rename: renamed,
+          renameShared: {
+            label: "Rename thread",
+            note: "Everyone in this channel sees this name.",
+          },
+          content: <input aria-label="Thread draft" />,
+        },
+      ]}
+    />,
+  );
+  await user.pointer({ keys: "[MouseRight]", target: tab("Root text") });
+  expect(screen.queryByRole("menuitem", { name: "Rename tab" })).toBeNull();
+  await user.click(screen.getByRole("menuitem", { name: "Rename thread" }));
+  const field = () => screen.getByRole("textbox", { name: "Thread name" });
+  expect(field()).toHaveAccessibleDescription(
+    "Everyone in this channel sees this name. Press Enter to save.",
+  );
+  // Leaving the field cancels: nothing is published by clicking away.
+  await user.keyboard("A private note");
+  await user.click(screen.getByRole("textbox", { name: "Thread draft" }));
+  expect(renamed).not.toHaveBeenCalled();
+  await user.dblClick(tab("Root text"));
+  await user.keyboard("Launch plan{Enter}");
+  expect(renamed).toHaveBeenCalledWith("Launch plan");
+});

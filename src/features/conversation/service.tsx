@@ -478,7 +478,12 @@ export class ConversationService extends Service implements Conversation {
       !value.title.trim() ||
       typeof value.label !== "function" ||
       typeof value.subscribe !== "function" ||
-      (value.rename !== undefined && typeof value.rename !== "function")
+      (value.rename !== undefined &&
+        (typeof value.rename?.save !== "function" ||
+          typeof value.rename.label !== "string" ||
+          !value.rename.label.trim() ||
+          typeof value.rename.note !== "string" ||
+          !value.rename.note.trim()))
     )
       throw new Error(
         "A thread labeler needs an id, title, label and subscribe",

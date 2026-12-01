@@ -3135,6 +3135,7 @@ it("renames a thread through the plugin that keeps its names, keeping the name l
   let name: string | undefined = "Old";
   let notify = () => {};
   let refuse = false;
+  let hold: Promise<void> | undefined;
   const saved: string[] = [];
   const labelers = [
     {
@@ -3148,16 +3149,21 @@ it("renames a thread through the plugin that keeps its names, keeping the name l
         notify = listener;
         return () => {};
       },
-      rename: async (
-        _s: RelaySession,
-        channelId: string,
-        rootId: string,
-        next: string,
-      ) => {
-        saved.push(`${channelId} ${rootId} ${next}`);
-        if (refuse) throw new Error("refused");
-        name = next || undefined;
-        notify();
+      rename: {
+        label: "Rename thread",
+        note: "Everyone in this channel sees this name.",
+        save: async (
+          _s: RelaySession,
+          channelId: string,
+          rootId: string,
+          next: string,
+        ) => {
+          saved.push(`${channelId} ${rootId} ${next}`);
+          if (hold) await hold;
+          if (refuse) throw new Error("refused");
+          name = next || undefined;
+          notify();
+        },
       },
     },
   ];
@@ -3205,4 +3211,28 @@ it("renames a thread through the plugin that keeps its names, keeping the name l
   refuse = false;
   await act(async () => item().rename?.("Shared"));
   expect(item().label).toBe("Shared");
+  // The tab says who sees the name.
+  expect(
+    (item() as { renameShared?: { label: string; note: string } }).renameShared,
+  ).toEqual({
+    label: "Rename thread",
+    note: "Everyone in this channel sees this name.",
+  });
+  // An older refusal that settles after a newer save never hides it.
+  let release = () => {};
+  hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  refuse = true;
+  act(() => item().rename?.("Older"));
+  hold = undefined;
+  refuse = false;
+  await act(async () => item().rename?.("Newer"));
+  expect(item().label).toBe("Newer");
+  refuse = true;
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  expect(item().label).toBe("Newer");
 });
