@@ -31,6 +31,7 @@ import {
   useChannelTabState,
   type TabPane,
 } from "./useChannelTabState";
+import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { historyPanel, useConversationTabs } from "./useConversationTabs";
 import {
   claimProfileTranscript,
@@ -2863,3 +2864,83 @@ it.each([
     );
   },
 );
+
+it("labels a thread tab from a plugin's thread labeler until the person names it", () => {
+  const channels = [{ id: "alpha", name: "Alpha" }];
+  const list = { channels };
+  const window = { rows: [{ id: "root", content: "First line" }] };
+  const session = {
+    viewer: "viewer",
+    channels: {
+      list: () => list,
+      window: () => window,
+    },
+  } as unknown as RelaySession;
+  const noPanels: never[] = [];
+  const panels = {
+    snapshot: () => noPanels,
+    subscribe: () => () => {},
+    resolve: () => undefined,
+  } as unknown as Panels;
+  const snapshot = { status: "ready", session };
+  const relay = { snapshot: () => snapshot } as unknown as RelayData;
+  let name: string | undefined = "Release plan";
+  let notify = () => {};
+  const labelers = [
+    {
+      id: "titles",
+      title: "Titles",
+      key: "fixture:titles",
+      pluginId: "fixture",
+      revision: "1",
+      label: (_s: RelaySession, channelId: string, rootId: string) =>
+        channelId === "alpha" && rootId === "root" ? name : undefined,
+      subscribe: (_s: RelaySession, listener: () => void) => {
+        notify = listener;
+        return () => {};
+      },
+    },
+  ];
+  const none: never[] = [];
+  const extensions = {
+    tools: { snapshot: () => none, subscribe: () => () => {} },
+    inline: { snapshot: () => none, subscribe: () => () => {} },
+    threadLabels: { snapshot: () => labelers, subscribe: () => () => {} },
+  } as unknown as ConversationExtensions;
+  const h = renderHook(() => {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current: channels[0],
+      channels,
+      scope: "wss://relay.example:viewer",
+      conversationIcon: () => null,
+      extensions,
+      leadingIds: [],
+      continuingVisit: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    return { state, workspace };
+  });
+  act(() => h.result.current.state.openThreadTab("alpha", "root", "root"));
+  const label = () => h.result.current.workspace.items[0]?.label;
+  expect(label()).toBe("Release plan");
+  // A changed name shows when the labeler says so.
+  name = "Shipped";
+  act(() => notify());
+  expect(label()).toBe("Shipped");
+  // No name from the plugin falls back to the thread's first line.
+  name = undefined;
+  act(() => notify());
+  expect(label()).toBe("First line");
+  // A name the person gives the tab wins over the plugin's.
+  name = "Shipped";
+  const id = h.result.current.workspace.items[0]?.id ?? "";
+  act(() => h.result.current.state.renameTab(id, "Mine"));
+  expect(label()).toBe("Mine");
+});

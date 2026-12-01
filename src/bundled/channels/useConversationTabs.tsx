@@ -57,6 +57,7 @@ import {
   type useChannelTabState,
 } from "./useChannelTabState";
 import tabStyles from "./ChannelTabs.module.css";
+import { pluginThreadLabel, useThreadLabelers } from "./thread-labels";
 
 /** The content-tab families whose visits follow explicit dismissal. */
 export const historyPanel = (entry: PanelOpening) =>
@@ -803,10 +804,24 @@ export function useConversationTabs({
       linkedThread.current(channelId, messageId, rootId),
     [],
   );
-  // Several open threads stay distinguishable by their original message.
+  // A name the person gave the tab here wins; then a plugin's name for the
+  // thread (`ThreadLabeler`); then the thread's original message, which keeps
+  // several open threads distinguishable.
+  const threadLabels = useThreadLabelers(
+    extensions?.threadLabels,
+    queries,
+    tabState.tabs.some((tab) => tab.kind === "thread" && !tab.name),
+  );
   function threadLabel(tab: Extract<Tab, { kind: "thread" }>, name?: string) {
     if (tab.name) return tab.name;
     const rootId = rootOfTab(tab);
+    const named = pluginThreadLabel(
+      threadLabels.labelers,
+      queries,
+      tab.channelId,
+      rootId,
+    );
+    if (named) return named;
     const root = queries.channels
       .window(tab.channelId)
       .rows.find((row) => row.id === rootId);

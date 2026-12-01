@@ -314,6 +314,24 @@ export type LinkPreviewSettings = Readonly<{
   subscribe(listener: () => void): () => void;
   open(section: string): void;
 }>;
+/** A name for a thread's tab, from a plugin that keeps thread names, such
+ * as shared titles. The host asks only while a thread tab has no name the
+ * person gave it here, and asks contributions in contribution-key order; the
+ * first non-blank answer is the tab's label, cleaned to one line and cut to
+ * the host's tab-label length. `label` is called while rendering: answer
+ * from memory, at once, and never start work from it. `subscribe` tells the
+ * host that some label for `session` may have changed. A throwing call
+ * counts as no answer. */
+export type ThreadLabeler = Readonly<{
+  id: string;
+  title: string;
+  label(
+    session: RelaySession,
+    channelId: string,
+    rootId: string,
+  ): string | undefined;
+  subscribe(session: RelaySession, listener: () => void): () => void;
+}>;
 export type ConversationExtensions = Readonly<{
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
@@ -330,6 +348,7 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  threadLabels?: ContributionReader<ThreadLabeler>;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the

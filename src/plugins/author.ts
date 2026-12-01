@@ -128,6 +128,7 @@ export type {
   MessageRenderer,
   MessageAction,
   IdentityMark,
+  ThreadLabeler,
   OutgoingMessage,
   SendGate,
   TargetOpener,
