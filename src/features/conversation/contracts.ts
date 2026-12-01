@@ -523,6 +523,8 @@ export type ThreadLabeler = Readonly<{
    * name, and saves only on Enter. */
   rename?: ThreadRename;
 }>;
+/** What `registerThreadLabel` supports on this host. */
+export type ThreadLabelSupport = Readonly<{ renames: true }>;
 export type ThreadRename = Readonly<{
   /** The tab menu entry, such as "Rename thread". */
   label: string;
