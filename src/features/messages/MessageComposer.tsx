@@ -4718,7 +4718,10 @@ function Composer({
               onDismiss={() => setAttachmentError(undefined)}
             />
           )}
-          {largePaste &&
+          {/* Only on this composer's own conversation: a covered draft keeps
+            the offer, which shows again when it is shown. */}
+          {presented &&
+            largePaste &&
             attachments.items.some((item) => item.id === largePaste.id) && (
               <ToastNotice
                 key={largePaste.id}
