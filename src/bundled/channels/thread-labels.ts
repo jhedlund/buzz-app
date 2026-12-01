@@ -49,32 +49,50 @@ export function pluginThreadLabel(
   return undefined;
 }
 
-/** The current labelers, and a version that moves whenever the set changes
- * or any of them says a label for `session` may have changed. */
+/** The current labelers in contribution-key order, and a version that moves
+ * whenever the set changes or any of them says a label for `session` may
+ * have changed. Only while `active` (some thread tab needs a label) does it
+ * subscribe to the labelers, so a plugin starts no work for a workspace with
+ * nothing to name. */
 export function useThreadLabelers(
   reader: ContributionReader<ThreadLabeler> | undefined,
   session: RelaySession,
+  active = true,
 ) {
-  const labelers = useSyncExternalStore(
+  const registered = useSyncExternalStore(
     reader?.subscribe ?? idle,
     reader?.snapshot ?? none,
     reader?.snapshot ?? none,
+  );
+  // The registry lists contributions as they register, so a plugin turned
+  // off and on again would otherwise move behind the others.
+  const labelers = useMemo(
+    () =>
+      [...registered].sort((a, b) =>
+        a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+      ),
+    [registered],
   );
   const store = useMemo(() => {
     let version = 0;
     return {
       read: () => version,
       subscribe(listener: () => void) {
+        if (!active) return () => {};
+        const changed = () => {
+          version += 1;
+          listener();
+        };
         const stops = labelers.map((labeler) => {
           try {
-            return labeler.subscribe(session, () => {
-              version += 1;
-              listener();
-            });
+            return labeler.subscribe(session, changed);
           } catch {
             return () => {};
           }
         });
+        // A label that changed between render and these subscriptions sent
+        // no notice to anyone; read every label again once.
+        changed();
         return () => {
           for (const stop of stops)
             try {
@@ -85,7 +103,7 @@ export function useThreadLabelers(
         };
       },
     };
-  }, [labelers, session]);
+  }, [labelers, session, active]);
   const version = useSyncExternalStore(store.subscribe, store.read, store.read);
   return { labelers, version };
 }
