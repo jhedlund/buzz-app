@@ -1276,6 +1276,7 @@ test("the shared-rename note stays inside the window at its right and bottom edg
   const height = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
     .mockReturnValue(40);
+  const viewport = [window.innerWidth, window.innerHeight] as const;
   window.innerWidth = 1024;
   window.innerHeight = 800;
   try {
@@ -1306,5 +1307,6 @@ test("the shared-rename note stays inside the window at its right and bottom edg
     rect.mockRestore();
     width.mockRestore();
     height.mockRestore();
+    [window.innerWidth, window.innerHeight] = viewport;
   }
 });
