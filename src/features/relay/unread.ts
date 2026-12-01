@@ -353,6 +353,10 @@ const previewText = (message: ChannelMessage) => {
     : `${count} ${noun}s`;
 };
 
+/** How far a channel catch-up's channel mark trails the clock. Clocks differ
+ * and delivery lags, so a reply can arrive after a newer top-level post; one
+ * stamped inside this window still lands above the mark. */
+const CATCH_UP_REPLY_SKEW_SECONDS = 120;
 /** Rendered message order: effective ms, then event id. */
 const order = (a: RelayEvent, b: RelayEvent) =>
   eventMs(a) - eventMs(b) || compareIds(a.id, b.id);
@@ -3357,7 +3361,9 @@ export function createUnread({
       };
       /** Channel catch-up after `from` through `cut`, without the channel
        * mark: the `activity:` mark, and the mentions and broadcasts there by
-       * message, at most the newest 128, as one observation reads. */
+       * message, at most the newest 128, as one observation reads. A message
+       * marked unread during this visit stays unread; an older reminder ends
+       * with its receipt, in the same save. */
       const catchUpPast = (
         from: number,
         cut: number,
@@ -3371,11 +3377,19 @@ export function createUnread({
               entry.event.created_at <= cut &&
               (!threadReference(entry.event) || entry.broadcast) &&
               priority(entry, false) &&
-              !reads.localUnread(`msg:${entry.event.id}`) &&
+              !shields(`msg:${entry.event.id}`, stay) &&
               isUnread(entry, state, false),
           )
           .sort((a, b) => order(b.event, a.event))
           .slice(0, 128);
+        // Saving a receipt clears its message's local unread, so a Mark as
+        // unread made after this capture, in any window, rejects the save.
+        const marked = new Map(
+          shown.map((entry) => {
+            const local = `msg:${entry.event.id}`;
+            return [local, manual(local)] as const;
+          }),
+        );
         const marks = [
           ...((state.frontiers[`activity:${channelId}`] ?? -1) < cut
             ? [{ key: `activity:${channelId}`, timestamp: cut, channelId }]
@@ -3389,7 +3403,15 @@ export function createUnread({
         ];
         if (!marks.length) return Promise.resolve();
         return serialize(channelId, () =>
-          reads.readMessages(marks, undefined, current),
+          reads.readMessages(
+            marks,
+            undefined,
+            (journal) =>
+              current(journal) &&
+              [...marked].every(
+                ([local, revision]) => manual(local, journal) <= revision,
+              ),
+          ),
         );
       };
       return Object.freeze({
@@ -3487,23 +3509,27 @@ export function createUnread({
           // viewer's threads: reaching the bottom is not reading a thread.
           // The top-level-only catch-up mark (`activity:`) reads the ordinary
           // messages past that point, and the mentions and broadcasts there
-          // are read by their own marks, as the timeline shows them.
-          const held = rootId
-            ? Number.POSITIVE_INFINITY
-            : Math.min(
-                ...rows
-                  .filter(
-                    (entry) =>
-                      entry.event.created_at <= cut &&
-                      threadReference(entry.event) &&
-                      !entry.broadcast &&
-                      activityEvidence(entry) &&
-                      isUnread(entry, state, false),
-                  )
-                  .map((entry) => entry.event.created_at),
-                Number.POSITIVE_INFINITY,
-              );
-          const passed = Math.min(cut, held - 1);
+          // are read by their own marks, as the timeline shows them. Only a
+          // reply with a known root holds it: only those show as threads.
+          // The mark also trails the clock by the accepted skew, so a reply
+          // delivered after a newer top-level post still finds it below.
+          let passed = cut;
+          if (!rootId) {
+            passed = Math.min(
+              cut,
+              Math.floor(Date.now() / 1000) - CATCH_UP_REPLY_SKEW_SECONDS,
+            );
+            for (const entry of rows)
+              if (
+                entry.event.created_at <= passed &&
+                entry.rootId !== undefined &&
+                threadReference(entry.event) &&
+                !entry.broadcast &&
+                activityEvidence(entry) &&
+                isUnread(entry, state, false)
+              )
+                passed = entry.event.created_at - 1;
+          }
           if (passed < cut) await catchUpPast(passed, cut, state, current);
           if ((effectiveFrontier(state, key, channelId) ?? -1) >= passed) {
             if (endManual)
