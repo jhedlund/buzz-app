@@ -4153,7 +4153,7 @@ it("markMessageRead rejects invalid targets asynchronously", async () => {
   ).rejects.toThrow();
 });
 
-it("bottom catch-up reads top-level mentions and broadcasts; covered replies inherit it and later activity stays", async () => {
+it("bottom catch-up reads top-level mentions and broadcasts, never an unread reply in the viewer's threads, and later activity stays", async () => {
   const h = setup();
   h.grant("room");
   const own = message(h.viewer, "room", "my thread", 11);
@@ -4185,12 +4185,27 @@ it("bottom catch-up reads top-level mentions and broadcasts; covered replies inh
   ]);
   const lease = h.session.unread.reading("room");
   await lease.catchUp(bottom.id);
-  // Catch-up advances the channel frontier; it covers the mention, the
-  // broadcast and, by inheritance, older replies (NIP-RS effective(reply)).
-  expect(h.journal()?.state.frontiers).toEqual({ room: 20 });
-  expect(h.snapshot()).toMatchObject({ observedCount: 0, attentionCount: 0 });
-  for (const row of [mention, broadcast, reply, ordinaryReply])
+  // The channel frontier, which every reply inherits (NIP-RS
+  // effective(reply)), stops before the unread reply in the viewer's thread.
+  // The top-level catch-up mark and message marks read the rest it showed.
+  expect(h.journal()?.state.frontiers).toEqual({
+    room: 11,
+    "activity:room": 20,
+    [`msg:${mention.id}`]: 15,
+    [`msg:${broadcast.id}`]: 16,
+  });
+  expect(h.snapshot()).toMatchObject({ observedCount: 1, attentionCount: 1 });
+  expect(h.session.unread.attention("room", reply.id).unread).toBe(true);
+  for (const row of [mention, broadcast, ordinaryReply])
     expect(h.session.unread.attention("room", row.id).unread).toBe(false);
+  // Reading the thread lets the next catch-up move the channel frontier.
+  await h.session.unread.markThrough(
+    { kind: "thread", channelId: "room", rootId: own.id },
+    reply.id,
+  );
+  await lease.catchUp(bottom.id);
+  expect(h.journal()?.state.frontiers.room).toBe(20);
+  expect(h.snapshot()).toMatchObject({ observedCount: 0, attentionCount: 0 });
   h.emit([
     message(h.alice, "room", "late old ordinary", 19),
     message(h.alice, "room", "new", 21),
@@ -5063,8 +5078,8 @@ it("inbox groups a Solo chat's top-level timeline into one conversation, keeping
   const lease = h.session.unread.reading("chat");
   await lease.catchUp(bottom.id);
   expect(chat().find((item) => item.id === "chat:chat")?.unreadCount).toBe(0);
-  // The channel frontier now covers the older reply too.
-  expect(chat().find((item) => item.thread)?.unreadCount ?? 0).toBe(0);
+  // Reaching the bottom is not reading the viewer's thread: its reply stays.
+  expect(chat().find((item) => item.thread)?.unreadCount).toBe(1);
   lease.dispose();
 });
 
