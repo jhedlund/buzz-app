@@ -234,6 +234,11 @@ if that desktop app is up and running.
   progress, so every local agent's next message starts it with the saved list.
   A device-list `ANTHROPIC_API_KEY` doesn't replace your own Claude setup.
   On Windows, the Anthropic key is saved only as `ANTHROPIC_API_KEY`.
+- On Windows, local Claude and Codex agents run their setup through Git for
+  Windows, which must be installed. Codex also needs Windows Developer Mode
+  (Windows Settings → System → For developers), because Buzz keeps its own
+  Codex folder linked to your settings and sign-in. Settings says which one
+  is missing. Security reviews for protected agents are macOS-only.
 - Each harness reads its own variable names: Codex uses its own sign-in, not
   `OPENAI_API_KEY`, and a credential under a different name can still outrank
   the one an agent's list sets.
