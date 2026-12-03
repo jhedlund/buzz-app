@@ -533,6 +533,9 @@ started with, plus `%USERPROFILE%\.local\bin`.
 
 - DMs hold up to nine people; agents don't count.
 - No one can remove a person from a DM, but anyone in it can remove any agent.
-- 10 attachments per message. Paste long text as a file.
+- 10 attachments per message. A paste over 10,000 characters or 200 lines
+  attaches as a `pasted-text-…txt` file that stays on this device until you
+  send; its notice offers **Paste inline instead**, and plain-text paste
+  always pastes inline.
 - A canvas holds up to 256 KiB.
 - Agents only see conversations they're in.
