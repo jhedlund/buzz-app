@@ -49,6 +49,8 @@ buzz-audio-client = { git = "https://github.com/block/buzz.git", rev = "e21606bf
 rustls-native-certs = "0.8"
 tokio = { version = "1", features = ["sync", "time", "macros", "process", "io-util", "net", "signal", "fs"] }
 sha2 = "0.10"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 hmac = "0.12"
 base64 = "0.22"
 dunce = "1"
@@ -118,6 +120,7 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std
 webview2-com = "=0.39.1"
 windows-core = "=0.62.2"
 tauri-winrt-notification = "=0.8.1"
+junction = "=1.4.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

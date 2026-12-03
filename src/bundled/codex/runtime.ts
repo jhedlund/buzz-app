@@ -1539,7 +1539,7 @@ export class CodexRuntime {
             void this.shutdown(agent.key, server).catch(() => undefined);
         });
         try {
-          // Buzz's home, as `codex.sh run` sets it, so the engine's state and
+          // Buzz's home, as the launcher sets it, so the engine's state and
           // sign-in are not the user's `~/.codex`; no home, no engine.
           const home = await buzzHome(this.spawn);
           return await rpc.open(

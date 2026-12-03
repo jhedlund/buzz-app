@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { HostProcessOptions } from "../../features/host/service";
 import manifest from "./manifest.json";
@@ -273,7 +273,7 @@ it("finds the agent's threads by name, reads their rollouts, and later only thos
   const host = {
     spawn,
     readFile: async (path: string) => {
-      reads.push(path.slice(path.lastIndexOf("/") + 1));
+      reads.push(basename(path));
       return new Uint8Array(await readFile(path));
     },
   };

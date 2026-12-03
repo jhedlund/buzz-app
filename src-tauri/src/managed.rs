@@ -280,9 +280,11 @@ pub(crate) async fn plugin_host_managed_install(
     if !valid_version(&install.version) || !valid_checksum(&install.sha256) {
         return Err("Invalid release".into());
     }
-    if install.archive.is_some() {
-        return Err("Unsupported archive".into());
-    }
+    let packaged = match install.archive.as_deref() {
+        None => false,
+        Some("tar.gz") => true,
+        Some(_) => return Err("Unsupported archive".into()),
+    };
     let url = reqwest::Url::parse(&install.url).map_err(|_| "Invalid release URL")?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err("Invalid release URL".into());
@@ -291,6 +293,18 @@ pub(crate) async fn plugin_host_managed_install(
         return Err("Host request origin is not declared".into());
     }
     let client = crate::host_request::client(false)?;
+    if packaged {
+        return install_package(
+            client,
+            url,
+            &root,
+            &managed,
+            &process.program,
+            &install.version,
+            &install.sha256,
+        )
+        .await;
+    }
     install_release(
         root,
         managed,
@@ -392,6 +406,101 @@ impl Drop for Part {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+
+/// Installs a `.tar.gz` release: the checked download unpacks into a fresh
+/// folder beside the versions, which moves into place whole once it holds the
+/// program. The archive's checksum covers its compressed bytes, so a version
+/// already holding its program is reused as is.
+async fn install_package(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    root: &Path,
+    managed: &ManagedCopy,
+    program_name: &str,
+    version: &str,
+    sha256: &str,
+) -> Result<&'static str, String> {
+    if program(root, managed, program_name, version).is_ok() {
+        return Ok("already-installed");
+    }
+    // Checked before anything is made through a link there, and again after.
+    if root.symlink_metadata().is_ok() {
+        check(root, true)?;
+    }
+    std::fs::create_dir_all(root).map_err(|_| "Could not make the install folder")?;
+    check(root, true)?;
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let part = Part(root.join(format!(".part-{tag}")));
+    if download(client, url, &part.0).await? != sha256 {
+        return Err("The download did not match its checksum".into());
+    }
+    let (root, managed) = (root.to_path_buf(), managed.clone());
+    let (program_name, version) = (program_name.to_owned(), version.to_owned());
+    // The guards move in, so a cancelled install still cleans up after the
+    // unpack it can't stop. Every unpack runs under `.lock`, so a leftover
+    // staging folder belongs to no running install.
+    tauri::async_runtime::spawn_blocking(move || {
+        let _held = hold(&root.join(".lock"))?;
+        check(&root, true)?;
+        let installed = || program(&root, &managed, &program_name, &version).is_ok();
+        if installed() {
+            return Ok("already-installed");
+        }
+        sweep_staging(&root, &part.0);
+        let staging = Staging(root.join(format!(".tmp-{version}-{tag}")));
+        let entry = target(Path::new(""), &managed, &program_name, "");
+        crate::managed_unpack::place(&part.0, &staging.0, &root.join(&version), &entry, installed)
+    })
+    .await
+    .map_err(|_| "Install failed".to_owned())?
+}
+
+/// A folder a package unpacks into, deleted unless it was moved into place.
+struct Staging(PathBuf);
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes the `.tmp-*` folders and `.part-*` downloads an install that
+/// crashed left in `root`, except the caller's own download `keep`. Downloads
+/// run outside `.lock`, so only a part untouched for an hour is taken as left.
+fn sweep_staging(root: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        if name.starts_with(".tmp-") && metadata.is_dir() && !is_link(&metadata) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if name.starts_with(".part-")
+            && metadata.is_file()
+            && !is_link(&metadata)
+            && entry.path() != keep
+            && left(&metadata)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether nothing has written a file for an hour, far longer than any
+/// download stalls or waits on `.lock`.
+fn left(metadata: &std::fs::Metadata) -> bool {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|idle| idle > LEFT)
+}
+
+const LEFT: Duration = Duration::from_secs(60 * 60);
 
 /// Whether the version's program is already installed with these bytes; if
 /// so, it is made executable again.
@@ -709,6 +818,7 @@ mod tests {
             dir: "agent".into(),
             entry: entry.map(str::to_owned),
             env_presence: Vec::new(),
+            env_folders: Vec::new(),
         }
     }
 
@@ -929,6 +1039,38 @@ mod tests {
         .await;
         assert_eq!(installed, Err("The managed copy is a link".into()));
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn sweeping_removes_only_leftover_staging_and_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in [".tmp-1.0.0-a/bin", "1.0.0/bin", "keep"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join(".tmp-file"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("keep"), root.join(".tmp-link")).unwrap();
+        for name in [".part-old", ".part-live", ".part-mine"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        for name in [".part-old", ".part-mine"] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - LEFT * 2)
+                .unwrap();
+        }
+        sweep_staging(root, &root.join(".part-mine"));
+        assert!(!root.join(".part-old").exists());
+        assert!(root.join(".part-live").is_file());
+        assert!(root.join(".part-mine").is_file());
+        assert!(!root.join(".tmp-1.0.0-a").exists());
+        assert!(root.join("1.0.0/bin").is_dir());
+        assert!(root.join(".tmp-file").is_file());
+        #[cfg(unix)]
+        assert!(root.join(".tmp-link").symlink_metadata().is_ok());
     }
 
     #[test]

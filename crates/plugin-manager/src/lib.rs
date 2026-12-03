@@ -107,6 +107,15 @@ pub struct HostGrants {
     /// access, without starting a program for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// The plugin may also write, copy, link and remove files with the user's
+    /// own access; writes never go through a link. Needs `files`; bundled
+    /// plugins only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file_writes: bool,
+    /// Buzz's private folders that `host.deletePrivate` may delete in, by
+    /// name. Needs `fileWrites`; bundled plugins only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_folders: Vec<String>,
     /// Pathless temporary saves in host-selected private storage; no read access.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed_files: bool,
@@ -194,6 +203,10 @@ pub struct ManagedCopy {
     /// environment the program would start with.
     #[serde(default, rename = "envPresence", skip_serializing_if = "Vec::is_empty")]
     pub env_presence: Vec<String>,
+    /// Variables naming a folder that `host.envFolder` may read from the
+    /// environment the program would start with. Bundled plugins only.
+    #[serde(default, rename = "envFolders", skip_serializing_if = "Vec::is_empty")]
+    pub env_folders: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -252,23 +265,30 @@ fn valid_managed(managed: &ManagedCopy) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     };
-    !managed.dir.is_empty()
-        && managed.dir.len() <= 64
-        && managed
-            .dir
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    let variables = |names: &[String]| {
+        names.len() <= 16
+            && names.iter().all(|name| {
+                (1..=64).contains(&name.len())
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+    };
+    valid_folder_name(&managed.dir)
         && managed.entry.as_deref().is_none_or(|entry| {
             let parts: Vec<_> = entry.split('/').collect();
             parts.len() <= 4 && parts.into_iter().all(segment)
         })
-        && managed.env_presence.len() <= 16
-        && managed.env_presence.iter().all(|name| {
-            (1..=64).contains(&name.len())
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-        })
+        && variables(&managed.env_presence)
+        && variables(&managed.env_folders)
+}
+/// A folder name of lowercase letters, digits and `-`, as Buzz's data folder
+/// holds them.
+fn valid_folder_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 fn valid_program(program: &str, args: &[String]) -> bool {
     !program.is_empty()
@@ -329,6 +349,7 @@ impl Manifest {
                 || host.commands.len() > 16
                 || host.network_origins.len() > 16
                 || host.processes.len() > 16
+                || host.private_folders.len() > 16
             {
                 return Err("Too many host declarations".into());
             }
@@ -432,6 +453,29 @@ impl Manifest {
                 {
                     return Err("Invalid host process declaration".into());
                 }
+            }
+            let bundled_only = host.file_writes
+                || !host.private_folders.is_empty()
+                || host.processes.iter().any(|process| {
+                    process
+                        .managed
+                        .as_ref()
+                        .is_some_and(|managed| !managed.env_folders.is_empty())
+                });
+            if bundled_only && !is_bundled(&self.id) {
+                return Err("Only a bundled plugin can write files or name private folders".into());
+            }
+            if host.file_writes && !host.files {
+                return Err("File writes need host.files".into());
+            }
+            if !host.private_folders.is_empty()
+                && (!host.file_writes
+                    || !host
+                        .private_folders
+                        .iter()
+                        .all(|name| valid_folder_name(name)))
+            {
+                return Err("Invalid private folder declaration".into());
             }
             let mut origins = std::collections::HashSet::new();
             for origin in &host.network_origins {
@@ -2864,6 +2908,59 @@ mod tests {
             let mut duplicate = manifest.clone();
             duplicate.discovery.as_mut().unwrap().tags = pair.map(String::from).to_vec();
             assert!(duplicate.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn validates_private_folders_and_env_folders() {
+        let manifest = |id: &str, host: serde_json::Value| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "Example", "apiVersion": 1, "host": host
+            }))
+            .unwrap()
+        };
+        let bundled = |host| manifest("buzz.codex", host);
+        let process = |names: serde_json::Value| {
+            serde_json::json!({"processes": [{
+                "id": "agent", "program": "agent",
+                "managed": {"dir": "agent", "envFolders": names}
+            }]})
+        };
+        let writes = |folders: serde_json::Value| serde_json::json!({"files": true, "fileWrites": true, "privateFolders": folders});
+        assert!(bundled(writes(serde_json::json!(["agent-home"])))
+            .validate()
+            .is_ok());
+        assert!(bundled(serde_json::json!({"fileWrites": true}))
+            .validate()
+            .is_err());
+        assert!(
+            bundled(serde_json::json!({"files": true, "privateFolders": ["agent-home"]}))
+                .validate()
+                .is_err()
+        );
+        assert!(bundled(writes(serde_json::json!(["../home"])))
+            .validate()
+            .is_err());
+        assert!(bundled(process(serde_json::json!(["AGENT_HOME"])))
+            .validate()
+            .is_ok());
+        assert!(bundled(process(serde_json::json!(["agent_home"])))
+            .validate()
+            .is_err());
+        // Will's call: only a bundled plugin writes files, names private
+        // folders or reads a folder variable.
+        for host in [
+            serde_json::json!({"files": true, "fileWrites": true}),
+            writes(serde_json::json!(["agent-home"])),
+            process(serde_json::json!(["AGENT_HOME"])),
+        ] {
+            assert_eq!(
+                manifest("example.page", host)
+                    .validate()
+                    .unwrap_err()
+                    .to_string(),
+                "Only a bundled plugin can write files or name private folders"
+            );
         }
     }
 

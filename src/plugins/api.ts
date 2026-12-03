@@ -74,14 +74,23 @@ export type PluginManifest = Readonly<{
         dir: string;
         entry?: string;
         envPresence?: readonly string[];
+        envFolders?: readonly string[];
       }>;
     }>[];
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
      * commands bound to an Attention source run. */
     mcp?: boolean;
-    /** The plugin may read files with `host.readFile` and resolve directories
-     * with `host.resolveDirectory`, with the user's own access. */
+    /** The plugin may read files with `host.readFile` and resolve
+     * directories with `host.resolveDirectory`, with the user's own access. */
     files?: boolean;
+    /** A bundled plugin may write, copy, link and remove files with
+     * `host.writeFile`, `host.copyFile`, `host.link`, `host.removeFile` and
+     * `host.deletePrivate`. No write follows a link. Needs `files`; bundled
+     * plugins only. */
+    fileWrites?: boolean;
+    /** Buzz's private folders, by name, that a bundled plugin's
+     * `host.deletePrivate` may delete in. Needs `fileWrites`; bundled plugins only. */
+    privateFolders?: readonly string[];
     /** Pathless temporary saves in host-selected private storage; no read access. */
     managedFiles?: boolean;
     /** `host.requestBytes` may also read raster images from any public HTTPS

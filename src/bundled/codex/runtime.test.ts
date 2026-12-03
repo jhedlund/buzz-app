@@ -75,6 +75,13 @@ import {
   VECTOR_PROFILE,
 } from "../../features/agents/gateway/vectors";
 
+vi.mock("./launcher", () => ({
+  // Buzz's file commands are the launcher's own tests'; these start steps
+  // by name, as the launcher does.
+  codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
+    host.spawn && { spawn: host.spawn.bind(host) },
+}));
+
 vi.mock("./voice", () => ({
   openVoice: vi.fn(async () => ({ input: vi.fn(), close: vi.fn() })),
 }));
@@ -324,10 +331,7 @@ function fixture(
   /** Whether Buzz's Codex home can be found. */
   const home = { failing: false };
   const spawn = vi.fn(async (_id: string, value?: HostProcessOptions) => {
-    // The plugin starts the app server as a step of Buzz's `codex.sh`.
-    const appServer =
-      _id === "app-server" ||
-      value?.args?.slice(2, 4).join(" ") === "run app-server";
+    const appServer = _id === "app-server";
     if (plugin && appServer && appServerSpawns++ === 0) {
       const catalogExit = deferred<number | null>();
       return {
@@ -371,7 +375,7 @@ function fixture(
       return { ...process, exited: Promise.resolve(0) };
     }
     // The plugin's setup checks find Buzz's copy installed and signed in.
-    const step = value?.args?.slice(3).join(" ");
+    const step = value?.args?.join(" ");
     if (step === "--version" || step === "login status") {
       value?.onStdout?.("codex-cli 0.162.1\n");
       return { ...process, exited: Promise.resolve(0) };

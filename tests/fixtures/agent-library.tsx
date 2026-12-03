@@ -38,6 +38,11 @@ import { createTabs as createClaudeTabs } from "../../src/bundled/claude-code/ta
 import { DEFAULT_CONFIG as claudeDefaults } from "../../src/bundled/claude-code/runtime";
 import { createTabs as createCodexTabs } from "../../src/bundled/codex/tabs";
 import { defaults as codexDefaults } from "../../src/bundled/codex/config";
+import type { CodexProvider } from "../../src/bundled/codex/tabs";
+import type { CodexRuntime } from "../../src/bundled/codex/runtime";
+import type { Spawn } from "../../src/bundled/codex/rpc";
+import type { CodexSetup } from "../../src/bundled/codex/setup";
+import type { RolloutFiles } from "../../src/bundled/codex/transcript";
 import "../../src/shared/styles/globals.css";
 
 const harness = new URLSearchParams(location.search).get("harness");
@@ -280,11 +285,16 @@ if (thinkingHarness === "claude") {
     status: { state: "ready", version: "fixture" },
     running: undefined,
   });
+  const files: RolloutFiles = {
+    stat: () => Promise.reject(new Error("No such file")),
+    readFilePage: () => Promise.reject(new Error("No such file")),
+  };
   const tabs = createCodexTabs(
-    provider as never,
-    {} as never,
-    (() => Promise.resolve(undefined)) as never,
-    setup as never,
+    provider as unknown as CodexProvider,
+    {} as CodexRuntime,
+    (() => Promise.resolve(undefined)) as unknown as Spawn,
+    files,
+    setup as unknown as CodexSetup,
   );
   thinkingTypes.codex = {
     ...type,

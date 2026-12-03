@@ -11,8 +11,9 @@ import { CodexLogoIcon } from "../../shared/design-system/icons";
 import { type Config, config, defaults, validWorkspace } from "./config";
 import { codexRun, TYPE_ID } from "./run";
 import { CodexRuntime } from "./runtime";
-import { CodexSetup, explainTurn, reviewHome, withScript } from "./setup";
+import { CodexSetup, explainTurn, managedReleases, reviewHome } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
+import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
 import { reviewModel } from "./security-review";
 import {
@@ -27,13 +28,24 @@ import { CODEX_ROUTES, HARNESS } from "./gateway";
 /** How often Buzz's copy of Codex looks for a new release. */
 const UPDATE_MS = 6 * 60 * 60_000;
 export const inject = ["agents", "host", "agentProtection"];
+/** A host file read, which only the desktop app has. */
+const unavailable = <T>(read: Promise<T> | undefined) =>
+  read ?? Promise.reject(new Error("Codex transcripts are desktop only"));
+
 export const apply: PluginModule["apply"] = (ctx) => {
-  // Only the desktop app can start `codex`, and setup and file uploads run
-  // `bash` and `base64`, which stock Windows lacks; no unusable type elsewhere.
-  if (!isTauri() || !/Mac|Linux/i.test(navigator.platform)) return;
-  const spawn = ctx.host.spawn && withScript(ctx.host.spawn.bind(ctx.host));
+  // Only the desktop app can start `codex`; no unusable type elsewhere.
+  if (!isTauri()) return;
+  const spawn = codexLauncher(ctx.host)?.spawn;
   const readFile = ctx.host.readFile?.bind(ctx.host);
-  const setup = new CodexSetup(spawn, (input) => ctx.host.request(input));
+  const releases =
+    ctx.host.platform &&
+    ctx.host.managed &&
+    managedReleases(ctx.host.platform.bind(ctx.host), ctx.host.managed);
+  const setup = new CodexSetup(
+    spawn,
+    (input) => ctx.host.request(input),
+    releases,
+  );
   const start =
     spawn ??
     (async () => {
@@ -182,8 +194,17 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ProviderDialogBody,
     SettingsTab,
     ActivityTab,
-  } = createTabs(providerController, runtime, start, setup, (key) =>
-    ctx.agents.inspectExecution(key),
+  } = createTabs(
+    providerController,
+    runtime,
+    start,
+    {
+      stat: (path) => unavailable(ctx.host.stat?.(path)),
+      readFilePage: (path, from, to) =>
+        unavailable(ctx.host.readFilePage?.(path, from, to)),
+    },
+    setup,
+    (key) => ctx.agents.inspectExecution(key),
   );
   ctx.agents.register<Config>({
     mayRestartForBaseInstructions: ({ key, owner, relay }) =>

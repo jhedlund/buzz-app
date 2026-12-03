@@ -96,7 +96,12 @@ import {
 } from "./rpc";
 import type { CodexRuntime, SavedConversation, SessionView } from "./runtime";
 import type { CodexSetup } from "./setup";
-import { type CodexTranscript, readTranscript, TURN_LIMIT } from "./transcript";
+import {
+  type CodexTranscript,
+  type RolloutFiles,
+  readTranscript,
+  TURN_LIMIT,
+} from "./transcript";
 import { VoicePreview } from "./VoicePreview";
 import {
   discoverPreviews,
@@ -762,6 +767,7 @@ export function createTabs(
   provider: CodexProvider,
   runtime: CodexRuntime,
   spawn: Spawn,
+  files: RolloutFiles,
   setup: CodexSetup,
   binding: (
     agent: AgentKey,
@@ -1331,6 +1337,7 @@ export function createTabs(
             );
           const transcript = await readTranscript(
             spawn,
+            files,
             { agent: { key: agent.key, name: agent.name }, ...conversation },
             signal,
             (pubkey) => runtime.name(agent.key, pubkey),

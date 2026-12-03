@@ -167,7 +167,7 @@ const PATHS: &[&str] = &[
     "HOME",
     // Claude Code's settings and conversations, which Buzz reads.
     "CLAUDE_CONFIG_DIR",
-    // Codex's home, which `codex.sh` links Buzz's shared state into.
+    // Codex's home, which Buzz links the user's shared state into.
     "CODEX_HOME",
     // Goose's config and sessions, which Buzz reads from another goose.
     "GOOSE_PATH_ROOT",

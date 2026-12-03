@@ -1459,3 +1459,17 @@ fn proxy_environment_gives_the_lists_and_never_the_proxy() {
     assert_eq!(reported["lists"][0], "localhost,.internal");
     assert!(!reported.to_string().contains("password"));
 }
+
+#[test]
+fn env_folder_reads_only_declared_variables() {
+    let process: HostProcess = serde_json::from_value(serde_json::json!({
+        "id": "codex", "program": "codex",
+        "managed": {"dir": "codex", "envFolders": ["CODEX_HOME"]}
+    }))
+    .unwrap();
+    assert!(folder_declared(&process, "CODEX_HOME"));
+    assert!(!folder_declared(&process, "HOME"));
+    let bare: HostProcess =
+        serde_json::from_value(serde_json::json!({"id": "codex", "program": "codex"})).unwrap();
+    assert!(!folder_declared(&bare, "CODEX_HOME"));
+}

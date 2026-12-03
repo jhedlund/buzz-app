@@ -237,6 +237,12 @@ function hostDeclarations(
                     ))
                   : "none"}
               </p>
+              {!!process.managed.envFolders?.length && (
+                <p className="m-0">
+                  May read the folder these variables name:{" "}
+                  <code>{process.managed.envFolders.join(", ")}</code>
+                </p>
+              )}
               {!!process.managed.envPresence?.length && (
                 <p className="m-0">
                   May check whether these variables are set:{" "}

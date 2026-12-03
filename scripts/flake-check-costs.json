@@ -3463,7 +3463,6 @@
     "src/bundled/claude-code/tabs.test.tsx": 8.8,
     "src/bundled/claude-code/transcript.test.ts": 6.5,
     "src/bundled/claude-code/usage.test.ts": 0.3,
-    "src/bundled/codex/codex-sh.test.ts": 2.3,
     "src/bundled/codex/execution.test.ts": 0.4,
     "src/bundled/codex/hook-bridge.live.test.ts": 0,
     "src/bundled/codex/hook-bridge.test.ts": 0,

@@ -12,7 +12,7 @@ Create agents that run Codex on your computer and answer you in Buzz. Each agent
 
 # Codex for Agents
 
-A bundled desktop plugin, on by default on macOS and Linux. Agents owns identity,
+A bundled desktop plugin, on by default on macOS, Linux and Windows. Agents owns identity,
 admission, configuration and signing; this plugin runs one `codex app-server`
 shared by all agents, with a separate Codex thread per Buzz conversation.
 It exposes the [shared session tools](../../buzz-mcp/session-tools.ts) in the
@@ -52,9 +52,13 @@ lock them:
 
 - macOS: `~/Library/Application Support/Buzz/codex-home`
 - Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/buzz/codex-home`
+- Windows: `%LOCALAPPDATA%\Buzz\codex-home`
 
-[`codex.sh`](codex.sh) links `config.toml`, `auth.json`, `AGENTS.md`, `rules` and
-`skills` from the shared home (`CODEX_HOME`, default `~/.codex`). It also keeps
+[`launcher.ts`](launcher.ts) links `config.toml`, `auth.json`, `AGENTS.md`, `rules` and
+`skills` from the shared home (`CODEX_HOME`, default `~/.codex`). Windows links
+only folders, so there `config.toml` and `AGENTS.md` are copied in when the shared
+ones are newer, and `auth.json` is copied both ways: a sign-in Codex refreshed in
+Buzz's home goes back to the shared one unless that one is newer. It also keeps
 SQLite storage in Buzz's home. Files conflicting with those links stop setup.
 Older conversations continue from a copy of the original rollout, leaving the
 original untouched; a missing rollout starts a new thread.
@@ -109,17 +113,18 @@ Mentions wait for installation; a failed first download is retried on the next m
 
 ```sh
 bin/pnpm exec vitest run src/bundled/codex
-bin/node src/bundled/codex/isolation-live.mjs
 bin/node src/bundled/codex/resume-live.mjs
+bin/node src/bundled/codex/isolation-live.mjs
 bin/node src/bundled/codex/live.mjs
 ```
 
-The isolation check uses disposable homes, synthetic sign-in and a loopback model;
-it makes no external model or relay requests. The resume check works the same
-way and prints which developer instructions a resumed thread runs on: with
+The resume check uses disposable homes, synthetic sign-in and a loopback model;
+it makes no external model or relay requests. It prints which developer instructions a resumed thread runs on: with
 Codex 0.169.0, always the ones the thread started with. So Buzz sends a
 resumed thread its current instructions and changed base sections with each
-turn. The opt-in live check uses the
+turn. The isolation check, on macOS and Linux, starts the installed Codex through
+Buzz's launcher on disposable homes with the same loopback model, and checks that
+Buzz's conversations stay out of the user's Codex history and back. The opt-in live check uses the
 installed Codex account with a disposable workspace and simulated relay. It sends
 no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
 
@@ -150,5 +155,7 @@ no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
   current turns; the next mention reopens it.
 - Dynamic tools, model discovery, application context and terminal cleanup use
   experimental app-server APIs. Linux native behavior, packaged builds, full relay
-  signing and human acceptance need separate validation. Windows is unsupported.
+  signing and human acceptance need separate validation. On Windows, Buzz copies the shared
+  sign-in and settings in instead of linking them, and security reviews are
+  unavailable.
   Forced native kills depend on the host's descendant-cleanup support.
