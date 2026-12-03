@@ -833,6 +833,7 @@ const TABS_PANEL_PARTS = [
 ] as const;
 
 function TabsSpecimen() {
+  const [threadName, setThreadName] = useState("Release plan");
   const [closable, setClosable] = useState([
     "Thread",
     "Profile",
@@ -979,6 +980,41 @@ function TabsSpecimen() {
             Reset tabs
           </Button>
         )}
+      </SpecimenGroup>
+      <SpecimenGroup
+        label="Shared rename — the note says who sees the name"
+        code={`<Tabs
+  variant="navigation"
+  items={[{
+    value: "thread",
+    label: threadName,
+    onRename: setThreadName,
+    renameShared: {
+      label: "Rename thread",
+      note: "Everyone in this channel sees this name.",
+    },
+  }]}
+/>`}
+      >
+        <Tabs
+          value="thread"
+          label="Shared rename"
+          variant="navigation"
+          onValueChange={() => {}}
+          items={[
+            {
+              value: "thread",
+              label: threadName,
+              icon: <ChatCircleIcon size={18} />,
+              onRename: (name) => setThreadName(name.trim() || "Release plan"),
+              renameShared: {
+                label: "Rename thread",
+                note: "Everyone in this channel sees this name.",
+              },
+            },
+          ]}
+          renderPanel={() => <p className="text-body-sm">Thread content</p>}
+        />
       </SpecimenGroup>
       <SpecimenGroup
         label="Workspace — quiet title tabs for a combined pane"

@@ -1215,3 +1215,90 @@ test("native Close from the main conversation leaves focus to a side tab that as
   expect(close).toHaveBeenCalledTimes(2);
   expect(composer).toHaveFocus();
 });
+
+test("a rename others will see names itself, says who sees it, and saves only on Enter", async () => {
+  const user = userEvent.setup();
+  const renamed = vi.fn();
+  render(
+    <PanelWorkspace
+      value="a"
+      select={() => {}}
+      items={[
+        {
+          id: "a",
+          label: "Root text",
+          rename: renamed,
+          renameShared: {
+            label: "Rename thread",
+            note: "Everyone in this channel sees this name.",
+          },
+          content: <input aria-label="Thread draft" />,
+        },
+      ]}
+    />,
+  );
+  await user.pointer({ keys: "[MouseRight]", target: tab("Root text") });
+  expect(screen.queryByRole("menuitem", { name: "Rename tab" })).toBeNull();
+  await user.click(screen.getByRole("menuitem", { name: "Rename thread" }));
+  const field = () => screen.getByRole("textbox", { name: "Thread name" });
+  expect(field()).toHaveAccessibleDescription(
+    "Everyone in this channel sees this name. Press Enter to save.",
+  );
+  // Leaving the field cancels: nothing is published by clicking away.
+  await user.keyboard("A private note");
+  await user.click(screen.getByRole("textbox", { name: "Thread draft" }));
+  expect(renamed).not.toHaveBeenCalled();
+  await user.dblClick(tab("Root text"));
+  await user.keyboard("Launch plan{Enter}");
+  expect(renamed).toHaveBeenCalledWith("Launch plan");
+});
+
+test("the shared-rename note stays inside the window at its right and bottom edges", async () => {
+  const user = userEvent.setup();
+  const rect = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("buzz-tabs-rename")
+        ? ({ left: 950, top: 740, bottom: 772, right: 1010 } as DOMRect)
+        : ({ left: 0, top: 0, bottom: 0, right: 0 } as DOMRect);
+    });
+  const width = vi
+    .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+    .mockReturnValue(320);
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(40);
+  const viewport = [window.innerWidth, window.innerHeight] as const;
+  window.innerWidth = 1024;
+  window.innerHeight = 800;
+  try {
+    render(
+      <PanelWorkspace
+        value="a"
+        select={() => {}}
+        items={[
+          {
+            id: "a",
+            label: "Root text",
+            rename: () => {},
+            renameShared: {
+              label: "Rename thread",
+              note: "Everyone in this channel sees this name.",
+            },
+            content: null,
+          },
+        ]}
+      />,
+    );
+    await user.dblClick(tab("Root text"));
+    const note = await screen.findByText(/Everyone in this channel/);
+    await vi.waitFor(() => expect(note.style.left).toBe(`${1024 - 320 - 8}px`));
+    // No room below: it sits above the field.
+    expect(note.style.top).toBe(`${740 - 40 - 4}px`);
+  } finally {
+    rect.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    [window.innerWidth, window.innerHeight] = viewport;
+  }
+});

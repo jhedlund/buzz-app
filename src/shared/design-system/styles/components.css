@@ -1235,6 +1235,22 @@
   .buzz-tabs-rename > .buzz-input {
     width: 100%;
   }
+  /* A rename others will see says so, just under the field, outside the
+     tab strip that would clip it. */
+  .buzz-tabs-rename-note {
+    position: fixed;
+    z-index: 1000;
+    pointer-events: none;
+    width: max-content;
+    max-width: min(20rem, calc(100vw - 16px));
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-control);
+    background: var(--surface-popover);
+    box-shadow: var(--shadow-panel);
+    color: var(--text-subtle);
+    font-size: var(--text-caption);
+    white-space: normal;
+  }
   @media (hover: hover) {
     .buzz-tabs-item:not(:hover, :focus-within)
       > [role="tab"][aria-selected="false"]
