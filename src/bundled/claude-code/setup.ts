@@ -28,6 +28,10 @@ export type ClaudeStatus =
   | Readonly<{ state: "error"; message: string }>;
 
 const CHECK_TIMEOUT_MS = 15_000;
+/** How long to wait before re-checking a setup the host was too full to
+ * determine, doubling up to a cap while it stays full. */
+export const BUSY_RECHECK_MS = 3_000;
+const BUSY_RECHECK_MAX_MS = 30_000;
 /** Claude lists the models its account's flags allow, and refreshes those
  * flags after it starts, so a list can predate a model's rollout: a picker
  * looks for it again once it is this old. */
@@ -151,6 +155,9 @@ export async function checkClaude(
     version = result.stdout.trim().split(/\s/)[0] ?? "";
   } catch (error) {
     if (message(error) === NOT_INSTALLED) return { state: "missing" };
+    // The host's process cap counts `claude --version` too: a full host
+    // leaves the setup unknown, not broken.
+    if (error === PROCESS_LIMIT) throw error;
     return { state: "error", message: message(error) };
   }
   if (compareVersions(version, MIN_VERSION) < 0)
@@ -159,7 +166,10 @@ export async function checkClaude(
     const signedIn = await auth.check();
     if (!signedIn) return { state: "signed-out", version };
     return { state: "ready", version, ...signedIn };
-  } catch {
+  } catch (error) {
+    // A host too full to check the setup leaves it unknown, not signed out:
+    // let the caller hold its last state rather than report signed out.
+    if (error === PROCESS_LIMIT) throw error;
     return { state: "signed-out", version };
   }
 }
@@ -271,6 +281,10 @@ export class ClaudeSetup {
   private modelsLoadedAt: number | undefined;
   /** Cancel was asked for before the running step's process was returned. */
   private cancelled = false;
+  /** A pending re-check of a setup the host was too full to determine, and the
+   * next backoff before it, while the host stays full. */
+  private recheckTimer: ReturnType<typeof setTimeout> | undefined;
+  private recheckDelay = BUSY_RECHECK_MS;
   /** Releases that failed their test, not downloaded again until restart. */
   private readonly refused = new Set<string>();
   /** Looking for Buzz's copy or downloading one, which deliveries wait for
@@ -310,6 +324,16 @@ export class ClaudeSetup {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+      // With no surface watching, stop retrying a busy setup check and drop the
+      // neutral "checking" state the backoff was holding, so the next surface
+      // that opens re-checks instead of reading a stuck "checking". A genuine
+      // in-flight probe keeps no pending timer, so it is left to finish.
+      if (this.listeners.size === 0 && this.recheckTimer !== undefined) {
+        clearTimeout(this.recheckTimer);
+        this.recheckTimer = undefined;
+        this.recheckDelay = BUSY_RECHECK_MS;
+        this.set({ checking: false });
+      }
     };
   };
   private set(change: Partial<SetupState>) {
@@ -357,10 +381,35 @@ export class ClaudeSetup {
     return this.checkWork;
   }
   private checkWork?: Promise<void>;
-  private async runCheck(spawn: Spawn, refreshModels: boolean) {
+  private async runCheck(spawn: Spawn, refreshModels: boolean, retry = false) {
     const previous = this.state.status;
+    clearTimeout(this.recheckTimer);
+    this.recheckTimer = undefined;
+    if (!retry) this.recheckDelay = BUSY_RECHECK_MS;
     this.set({ checking: true });
-    const status = await checkClaude(spawn, this.auth);
+    let status: ClaudeStatus;
+    try {
+      status = await checkClaude(spawn, this.auth);
+    } catch (error) {
+      if (error !== PROCESS_LIMIT) throw error;
+      // Host too full to determine the setup. Keep the last status rather than
+      // downgrade a signed-in user to "signed out" while Claude is at its cap.
+      // With no prior status, hold the neutral "checking" state rather than
+      // clear it: a watching catalog re-runs the check whenever status is
+      // unknown and not checking, so clearing it here would spin. Retry on a
+      // backoff while a surface is watching, so it recovers once a slot frees.
+      if (previous || this.listeners.size === 0) this.set({ checking: false });
+      else {
+        const delay = this.recheckDelay;
+        this.recheckDelay = Math.min(delay * 2, BUSY_RECHECK_MAX_MS);
+        this.recheckTimer = setTimeout(() => {
+          this.recheckTimer = undefined;
+          this.checkWork = this.runCheck(spawn, refreshModels, true);
+        }, delay);
+      }
+      return;
+    }
+    this.recheckDelay = BUSY_RECHECK_MS;
     const invalidate =
       refreshModels || JSON.stringify(previous) !== JSON.stringify(status);
     if (invalidate) {
@@ -479,7 +528,15 @@ export class ClaudeSetup {
     // Held from the first check: until it answers, there may be no copy.
     return this.hold(
       (async () => {
-        const status = await checkClaude(spawn, this.auth);
+        let status: ClaudeStatus;
+        try {
+          status = await checkClaude(spawn, this.auth);
+        } catch (error) {
+          // Host too full to check now: a running copy already exists, so skip
+          // this cycle rather than fail; the next check retries.
+          if (error === PROCESS_LIMIT) return;
+          throw error;
+        }
         this.set({ status, protectedReady: this.auth.protectedEligible });
         if (!needed && status.state === "missing") return;
         await this.run("install", false);
@@ -635,7 +692,15 @@ export class ClaudeSetup {
   /** Downloads the latest release, checks it against its published checksum,
    * tests it, and only then makes it the one new sessions start. */
   private async install(spawn: Spawn) {
-    const status = await checkClaude(spawn, this.auth);
+    let status: ClaudeStatus;
+    try {
+      status = await checkClaude(spawn, this.auth);
+    } catch (error) {
+      // Host too full to check now: a running copy already exists, so skip the
+      // install rather than fail; the next update retries.
+      if (error === PROCESS_LIMIT) return;
+      throw error;
+    }
     const current = "version" in status ? status.version : undefined;
     const latest = (await this.fetch("latest")).trim();
     if (!/^\d+\.\d+\.\d+$/.test(latest))

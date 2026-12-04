@@ -249,12 +249,37 @@ export class ClaudeAuth {
    * saved key, or the device list's, which ordinary agents start with. */
   async check(): Promise<Connection | undefined> {
     this.saved = undefined;
+    const last = this.owned;
     this.own = undefined;
-    const own = await this.settled();
-    if (own) return own;
+    let busy = false;
+    try {
+      const own = await this.connection();
+      if (own) return own;
+    } catch (error) {
+      if (error !== PROCESS_LIMIT) throw error;
+      // Host too full to ask: keep a known sign-in rather than reading it as
+      // signed out, which tells a subscription user to add a key they don't
+      // need. The next check, once there is room, corrects a stale answer.
+      if (last) return {};
+      busy = true;
+    }
     // Asked together, so the device list adds no wait to the check.
     const [key, device] = await Promise.all([this.has(), deviceSetsKey()]);
-    return key || device ? {} : undefined;
+    if (key || device) return {};
+    // A busy host with no answer to go on is unknown, not signed out: let the
+    // caller hold its last state rather than prompt for a key it may not need.
+    if (busy) throw PROCESS_LIMIT;
+    return undefined;
+  }
+
+  /** Forgets the cached answers so the next check re-reads `claude auth status`
+   * and the saved key. A sign-in or sign-out done outside Buzz with the Claude
+   * CLI then takes effect on the next turn without a restart. Kept inside the
+   * auth so the host never reaches across its replaceable contract to call it. */
+  private recheck() {
+    this.saved = undefined;
+    this.own = undefined;
+    this.ownCurrent = false;
   }
 
   /** Whether a protected agent can run, as last sampled: the person's own
@@ -355,8 +380,12 @@ export class ClaudeAuth {
         (!args.includes("--setting-sources") || !(await this.has()));
       if (ownSetupUsable && (await this.connection()))
         return spawn(id, options);
-      if (required && !(await this.has()) && !(await agentSetsKey(options)))
+      if (required && !(await this.has()) && !(await agentSetsKey(options))) {
+        // Forget the cached setup, so a sign-in done outside Buzz with the
+        // Claude CLI takes effect on the next turn without a restart.
+        this.recheck();
         throw new Error(NO_KEY);
+      }
       return spawn(id, {
         ...options,
         secrets: [...(options?.secrets ?? []), "anthropic-api-key"],
@@ -506,22 +535,19 @@ export function Missing({
 }) {
   return (
     <p className="m-0 text-body-sm text-secondary">
-      Claude is missing an API key.{" "}
+      Claude isn't signed in. Sign in with the Claude CLI, or add an API key in{" "}
       {openSettings ? (
-        <>
-          Head to{" "}
-          <button
-            type="button"
-            className={inlineStyles.link}
-            onClick={openSettings}
-          >
-            Settings
-          </button>{" "}
-          to add one.
-        </>
+        <button
+          type="button"
+          className={inlineStyles.link}
+          onClick={openSettings}
+        >
+          Settings
+        </button>
       ) : (
-        "Add one in Settings → Claude."
+        "Settings → Claude"
       )}
+      .
     </p>
   );
 }

@@ -3257,9 +3257,7 @@ it.each([true, false])(
         onChange={vi.fn()}
       />,
     );
-    expect(
-      await screen.findByText(/Claude is missing an API key\./),
-    ).toBeVisible();
+    expect(await screen.findByText(/Claude isn't signed in\./)).toBeVisible();
     expect(screen.queryByLabelText("Anthropic API key")).toBeNull();
     await userEvent
       .setup()

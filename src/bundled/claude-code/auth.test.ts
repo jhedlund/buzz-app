@@ -181,13 +181,32 @@ it("passes a full host's refusal on, rather than taking it for no setup", async 
   expect(started).toEqual([]);
 });
 
-it("reads a full host as no own setup outside a turn", async () => {
+it("holds a full host unknown, not signed out, with no answer to go on", async () => {
   const capped: Spawn = () => Promise.reject(PROCESS_LIMIT);
   const auth = new ClaudeAuth(capped);
   // The saved key still counts, as when the setup check found none.
   await expect(auth.check()).resolves.toEqual({});
+  // With no key and no prior answer, a busy host is unknown — the caller holds
+  // its last state rather than reading it as signed out (#4170).
   store(false);
-  await expect(auth.check()).resolves.toBeUndefined();
+  await expect(auth.check()).rejects.toBe(PROCESS_LIMIT);
+});
+
+it("keeps a known sign-in while the host is too full to recheck it", async () => {
+  store(false); // No key: the person relies on their own Claude login.
+  let full = false;
+  const { spawn } = host({ loggedIn: true });
+  const capped: Spawn = (id, options) =>
+    full ? Promise.reject(PROCESS_LIMIT) : spawn(id, options);
+  const auth = new ClaudeAuth(capped);
+  // The first check finds the signed-in setup.
+  await expect(auth.check()).resolves.toEqual({});
+  expect(auth.usesOwnSetup).toBe(true);
+  // The host fills up, so a recheck can't ask claude. The last-known sign-in
+  // holds rather than reading as signed out (which told a subscription user to
+  // add a key — issue #4170).
+  full = true;
+  await expect(auth.check()).resolves.toEqual({});
 });
 
 it("counts a device-list key for ordinary agents, after the person's own setup", async () => {
@@ -297,7 +316,7 @@ it("preserves authorization on a failed removal and notifies only after retry su
   await expect(auth.check()).resolves.toBeUndefined();
 });
 
-it("links a turn that failed for want of a working key to Settings", async () => {
+it("tells a turn refused for want of any credential to sign in or add a key", async () => {
   const auth = new ClaudeAuth(undefined);
   const settings = "buzz://settings?section=agents";
   const missing = await auth
@@ -309,7 +328,7 @@ it("links a turn that failed for want of a working key to Settings", async () =>
       (error: unknown) => String(error),
     );
   expect(auth.explainTurn(missing, settings)).toBe(
-    `Claude is missing an API key. Head to [Settings](${settings}) to add one.`,
+    `Claude isn't signed in. Sign in again with the Claude CLI or add an API key in [Settings](${settings}).`,
   );
   expect(
     auth.explainTurn("Invalid API key · Fix external API key", settings),
@@ -393,6 +412,28 @@ it("needs no key while the person's own setup works", async () => {
   await auth.authorize(spawn, true)("claude", { env: ENV });
   expect(started).toEqual([{ id: "claude", options: { env: ENV } }]);
   expect(state.asked).toBe(0);
+});
+
+it("re-reads the setup after refusing a turn, so a CLI sign-in outside Buzz works without a restart", async () => {
+  store(false); // No saved key: the person relies on their own Claude login.
+  const { spawn, started, status } = host({ loggedIn: false });
+  const auth = new ClaudeAuth(spawn);
+  const authorized = auth.authorize(spawn, true);
+  // Signed out and no key: Buzz refuses the turn.
+  const refusal = await authorized("claude", { env: ENV }).then(
+    () => "",
+    (error: unknown) => String(error),
+  );
+  expect(refusal).toContain("Claude needs an Anthropic API key");
+  // The person signs in again with the Claude CLI, outside Buzz.
+  status.own = {
+    loggedIn: true,
+    authMethod: "third_party",
+    apiProvider: "vertex",
+  };
+  // The next turn re-reads the setup and runs — no restart needed.
+  await authorized("claude", { env: ENV });
+  expect(started).toEqual([{ id: "claude", options: { env: ENV } }]);
 });
 
 it("still gives security reviews the key, in their own folder", async () => {
