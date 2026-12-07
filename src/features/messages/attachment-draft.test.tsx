@@ -733,7 +733,7 @@ it("a failed Send leaves held files waiting for the next Send, not Retry", async
   const store = attachmentDraft(h.session, "held", "one");
   const stop = store.subscribe(() => {});
   store.add([file("eager.txt")]);
-  store.add([file("held.txt")], undefined, { onSend: true });
+  store.add([file("held.txt")], undefined, undefined, { onSend: true });
   await waitFor(() => expect(h.calls).toHaveLength(1));
   const work = store.prepareForSend(new AbortController().signal);
   h.calls[0]?.result.reject(new Error("relay down"));
