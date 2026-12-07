@@ -733,3 +733,41 @@ it("reports which plugin Settings cards a link preview setup card can open", asy
   stop();
   await root.fiber.dispose();
 });
+
+it("registers a thread labeler, says it takes renames, refuses an undisclosed rename, and withdraws it with its plugin", async () => {
+  let support: unknown;
+  const labeler = {
+    id: "titles",
+    title: "Titles",
+    label: () => undefined,
+    subscribe: () => () => {},
+  };
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() =>
+        ctx.conversation.registerThreadLabel({
+          ...labeler,
+          rename: { label: "Rename thread", note: " ", save: async () => {} },
+        }),
+      ).toThrow("id, title, label and subscribe");
+      support = ctx.conversation.registerThreadLabel({
+        ...labeler,
+        rename: {
+          label: "Rename thread",
+          note: "Everyone in this channel sees this name.",
+          save: async () => {},
+        },
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.threadLabels.snapshot()).toHaveLength(1),
+  );
+  expect(support).toEqual({ renames: true });
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.threadLabels.snapshot()).toHaveLength(0),
+  );
+});

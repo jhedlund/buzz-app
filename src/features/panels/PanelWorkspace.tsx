@@ -41,6 +41,8 @@ export type PanelWorkspaceItem = {
   move?: ((delta: -1 | 1) => void) | undefined;
   /** A blank name restores the tab's own title. */
   rename?: ((name: string) => void) | undefined;
+  /** The rename reaches others: the menu entry's label and who sees it. */
+  renameShared?: Readonly<{ label: string; note: string }> | undefined;
   actions?: readonly TabAction[] | undefined;
   /** Header icon actions for this tab's content, shown while it is selected. */
   toolbar?: ReactNode;
@@ -522,6 +524,8 @@ export function PanelWorkspace({
                   "attentionRequest" in tab ? tab.attentionRequest : undefined,
                 onMove: "move" in tab ? tab.move : undefined,
                 onRename: "rename" in tab ? tab.rename : undefined,
+                renameShared:
+                  "renameShared" in tab ? tab.renameShared : undefined,
                 actions: "actions" in tab ? tab.actions : undefined,
                 draggable: !!drag && "move" in tab && !!tab.move,
                 onClose: tab.close
