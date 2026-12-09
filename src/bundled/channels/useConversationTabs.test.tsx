@@ -31,6 +31,7 @@ import {
   useChannelTabState,
   type TabPane,
 } from "./useChannelTabState";
+import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { historyPanel, useConversationTabs } from "./useConversationTabs";
 import {
   claimProfileTranscript,
@@ -2887,3 +2888,204 @@ it.each([
     );
   },
 );
+
+it("labels a thread tab from a plugin's thread labeler until the person names it", () => {
+  const channels = [{ id: "alpha", name: "Alpha" }];
+  const list = { channels };
+  const window = { rows: [{ id: "root", content: "First line" }] };
+  const session = {
+    viewer: "viewer",
+    channels: {
+      list: () => list,
+      window: () => window,
+    },
+  } as unknown as RelaySession;
+  const noPanels: never[] = [];
+  const panels = {
+    snapshot: () => noPanels,
+    subscribe: () => () => {},
+    resolve: () => undefined,
+  } as unknown as Panels;
+  const snapshot = { status: "ready", session };
+  const relay = { snapshot: () => snapshot } as unknown as RelayData;
+  let name: string | undefined = "Release plan";
+  let notify = () => {};
+  const labelers = [
+    {
+      id: "titles",
+      title: "Titles",
+      key: "fixture:titles",
+      pluginId: "fixture",
+      revision: "1",
+      label: (_s: RelaySession, channelId: string, rootId: string) =>
+        channelId === "alpha" && rootId === "root" ? name : undefined,
+      subscribe: (_s: RelaySession, listener: () => void) => {
+        notify = listener;
+        return () => {};
+      },
+    },
+  ];
+  const none: never[] = [];
+  const extensions = {
+    tools: { snapshot: () => none, subscribe: () => () => {} },
+    inline: { snapshot: () => none, subscribe: () => () => {} },
+    threadLabels: { snapshot: () => labelers, subscribe: () => () => {} },
+  } as unknown as ConversationExtensions;
+  const h = renderHook(() => {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current: channels[0],
+      channels,
+      scope: "wss://relay.example:viewer",
+      conversationIcon: () => null,
+      extensions,
+      leadingIds: [],
+      continuingVisit: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    return { state, workspace };
+  });
+  act(() => h.result.current.state.openThreadTab("alpha", "root", "root"));
+  const label = () => h.result.current.workspace.items[0]?.label;
+  expect(label()).toBe("Release plan");
+  // A changed name shows when the labeler says so.
+  name = "Shipped";
+  act(() => notify());
+  expect(label()).toBe("Shipped");
+  // No name from the plugin falls back to the thread's first line.
+  name = undefined;
+  act(() => notify());
+  expect(label()).toBe("First line");
+  // A name the person gives the tab wins over the plugin's.
+  name = "Shipped";
+  const id = h.result.current.workspace.items[0]?.id ?? "";
+  act(() => h.result.current.state.renameTab(id, "Mine"));
+  expect(label()).toBe("Mine");
+});
+
+it("renames a thread through the plugin that keeps its names, keeping the name locally if it refuses", async () => {
+  const channels = [{ id: "alpha", name: "Alpha" }];
+  const list = { channels };
+  const window = { rows: [{ id: "root", content: "First line" }] };
+  const session = {
+    viewer: "viewer",
+    channels: { list: () => list, window: () => window },
+  } as unknown as RelaySession;
+  const noPanels: never[] = [];
+  const panels = {
+    snapshot: () => noPanels,
+    subscribe: () => () => {},
+    resolve: () => undefined,
+  } as unknown as Panels;
+  const snapshot = { status: "ready", session };
+  const relay = { snapshot: () => snapshot } as unknown as RelayData;
+  let name: string | undefined = "Old";
+  let notify = () => {};
+  let refuse = false;
+  let hold: Promise<void> | undefined;
+  const saved: string[] = [];
+  const labelers = [
+    {
+      id: "titles",
+      title: "Titles",
+      key: "fixture:titles",
+      pluginId: "fixture",
+      revision: "1",
+      label: () => name,
+      subscribe: (_s: RelaySession, listener: () => void) => {
+        notify = listener;
+        return () => {};
+      },
+      rename: {
+        label: "Rename thread",
+        note: "Everyone in this channel sees this name.",
+        save: async (
+          _s: RelaySession,
+          channelId: string,
+          rootId: string,
+          next: string,
+        ) => {
+          saved.push(`${channelId} ${rootId} ${next}`);
+          if (hold) await hold;
+          if (refuse) throw new Error("refused");
+          name = next || undefined;
+          notify();
+        },
+      },
+    },
+  ];
+  const none: never[] = [];
+  const extensions = {
+    tools: { snapshot: () => none, subscribe: () => () => {} },
+    inline: { snapshot: () => none, subscribe: () => () => {} },
+    threadLabels: { snapshot: () => labelers, subscribe: () => () => {} },
+  } as unknown as ConversationExtensions;
+  const h = renderHook(() => {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current: channels[0],
+      channels,
+      scope: "wss://relay.example:viewer",
+      conversationIcon: () => null,
+      extensions,
+      leadingIds: [],
+      continuingVisit: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    return { state, workspace };
+  });
+  act(() => h.result.current.state.openThreadTab("alpha", "root", "root"));
+  const item = () =>
+    h.result.current.workspace.items[0] as {
+      label: string;
+      rename?: (n: string) => void;
+    };
+  expect(item().label).toBe("Old");
+  await act(async () => item().rename?.("  New  "));
+  expect(saved).toEqual(["alpha root New"]);
+  expect(item().label).toBe("New");
+  // Refused: the name stays the tab's own, on this device.
+  refuse = true;
+  await act(async () => item().rename?.("Mine"));
+  expect(item().label).toBe("Mine");
+  // A later accepted rename drops the tab's own name for the plugin's.
+  refuse = false;
+  await act(async () => item().rename?.("Shared"));
+  expect(item().label).toBe("Shared");
+  // The tab says who sees the name.
+  expect(
+    (item() as { renameShared?: { label: string; note: string } }).renameShared,
+  ).toEqual({
+    label: "Rename thread",
+    note: "Everyone in this channel sees this name.",
+  });
+  // An older refusal that settles after a newer save never hides it.
+  let release = () => {};
+  hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  refuse = true;
+  act(() => item().rename?.("Older"));
+  hold = undefined;
+  refuse = false;
+  await act(async () => item().rename?.("Newer"));
+  expect(item().label).toBe("Newer");
+  refuse = true;
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  expect(item().label).toBe("Newer");
+});
