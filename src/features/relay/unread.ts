@@ -1048,9 +1048,10 @@ export function createUnread({
       ownValue(state.overrides, channelId),
       effectiveFrontier(state, channelId),
     );
-    // Channel catch-up writes the channel frontier, so replies and mentions
-    // older than its cut are read too. An `activity:` frontier still covers
-    // ordinary top-level messages only.
+    // A channel mark reads replies and mentions older than its cut too. A
+    // channel catch-up stops it before the viewer's unread thread replies and
+    // reads the top-level messages past them with an `activity:` frontier,
+    // which covers ordinary top-level messages only.
     const ordinary = timeline(entry, dm)
       ? state.frontiers[`activity:${channelId}`]
       : undefined;
@@ -3354,6 +3355,76 @@ export function createUnread({
         }
         return Promise.resolve();
       };
+      /** Channel catch-up after `from` through `cut`, without the channel
+       * mark: the `activity:` mark, and the mentions and broadcasts there by
+       * message. One observation reads at most 128 message receipts, so a
+       * larger backlog saves in newest-first batches of 128 under the same
+       * lease and manual-unread guards — the `activity:` mark covers ordinary
+       * messages only, so without this the oldest retained mentions past the
+       * 128th would stay unread after catch-up. A message marked unread since
+       * this lease began, in any window, stays unread; an older reminder ends
+       * with its receipt, in the same save. */
+      const catchUpPast = (
+        from: number,
+        cut: number,
+        state: ReadState,
+        current: (journal: ReadJournal) => boolean,
+      ) => {
+        const eligible = (byChannel.get(channelId) ?? [])
+          .filter(
+            (entry) =>
+              entry.event.created_at > from &&
+              entry.event.created_at <= cut &&
+              (!threadReference(entry.event) || entry.broadcast) &&
+              priority(entry, false) &&
+              !shields(`msg:${entry.event.id}`, stay) &&
+              manual(`msg:${entry.event.id}`) <= manualRevision &&
+              isUnread(entry, state, false),
+          )
+          .sort((a, b) => order(b.event, a.event));
+        const activity =
+          (state.frontiers[`activity:${channelId}`] ?? -1) < cut
+            ? [{ key: `activity:${channelId}`, timestamp: cut, channelId }]
+            : [];
+        const batches: (typeof eligible)[] = [];
+        for (let i = 0; i < eligible.length; i += 128)
+          batches.push(eligible.slice(i, i + 128));
+        // The activity mark alone still needs its save when nothing is shown.
+        if (!batches.length) {
+          if (!activity.length) return Promise.resolve();
+          batches.push([]);
+        }
+        // Saving a receipt clears its message's local unread, so a newer
+        // Mark as unread, in any window, rejects that batch's save.
+        return batches.reduce<Promise<void>>(
+          (prior, batch, index) =>
+            prior.then(async () => {
+              const locals = batch.map((entry) => `msg:${entry.event.id}`);
+              const marks = [
+                ...(index === 0 ? activity : []),
+                ...batch.map((entry) => ({
+                  key: `msg:${entry.event.id}`,
+                  timestamp: entry.event.created_at,
+                  channelId,
+                  ...(entry.rootId ? { rootId: entry.rootId } : {}),
+                })),
+              ];
+              if (!marks.length) return;
+              await serialize(channelId, () =>
+                reads.readMessages(
+                  marks,
+                  undefined,
+                  (journal) =>
+                    current(journal) &&
+                    locals.every(
+                      (local) => manual(local, journal) <= manualRevision,
+                    ),
+                ),
+              );
+            }),
+          Promise.resolve(),
+        );
+      };
       return Object.freeze({
         dispose,
         view(
@@ -3389,8 +3460,9 @@ export function createUnread({
           // A broadcast reply is shown in the channel but never its cutoff.
           if (!rootId && threadReference(event)) return;
           // Catch-up moves the main read mark: a channel's to its newest
-          // top-level message reached (never past a reply), a thread's to its
-          // newest reply. Everything at or below it is read on every device.
+          // top-level message reached (never past a reply, nor past an unread
+          // reply in the viewer's threads), a thread's to its newest reply.
+          // Everything at or below it is read on every device.
           const key = rootId ? `thread:${rootId}` : channelId;
           // A historical window is not the live bottom. Check retained evidence
           // at invocation, not after a later arrival queues behind this intent.
@@ -3443,7 +3515,28 @@ export function createUnread({
             reminders.every(
               (local) => manual(local, journal) <= manualRevision,
             );
-          if ((effectiveFrontier(state, key, channelId) ?? -1) >= cut) {
+          // The channel mark also reads every reply older than it, so a
+          // channel catch-up stops it before the oldest unread reply in the
+          // viewer's threads: reaching the bottom is not reading a thread.
+          // The top-level-only catch-up mark (`activity:`) reads the ordinary
+          // messages past that point, and the mentions and broadcasts there
+          // are read by their own marks, as the timeline shows them. Only a
+          // reply with a known root holds it: only those show as threads. A
+          // reply retained only after the mark passed it still inherits it.
+          let passed = cut;
+          if (!rootId)
+            for (const entry of rows)
+              if (
+                entry.event.created_at <= passed &&
+                entry.rootId !== undefined &&
+                threadReference(entry.event) &&
+                !entry.broadcast &&
+                activityEvidence(entry) &&
+                isUnread(entry, state, false)
+              )
+                passed = entry.event.created_at - 1;
+          if (passed < cut) await catchUpPast(passed, cut, state, current);
+          if ((effectiveFrontier(state, key, channelId) ?? -1) >= passed) {
             if (endManual)
               await ordered.clearLocalUnread(
                 channelId,
@@ -3455,7 +3548,7 @@ export function createUnread({
           } else {
             await ordered.read(
               key,
-              cut,
+              passed,
               current,
               endManual,
               endManual ? [channelId] : undefined,

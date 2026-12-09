@@ -4153,7 +4153,7 @@ it("markMessageRead rejects invalid targets asynchronously", async () => {
   ).rejects.toThrow();
 });
 
-it("bottom catch-up reads top-level mentions and broadcasts; covered replies inherit it and later activity stays", async () => {
+it("bottom catch-up reads top-level mentions and broadcasts, never an unread reply in the viewer's threads, and later activity stays", async () => {
   const h = setup();
   h.grant("room");
   const own = message(h.viewer, "room", "my thread", 11);
@@ -4183,21 +4183,64 @@ it("bottom catch-up reads top-level mentions and broadcasts; covered replies inh
     broadcast,
     bottom,
   ]);
+  // A reminder from before this visit ends with the mention's receipt.
+  await h.session.unread.markUnreadLocal({
+    kind: "message",
+    channelId: "room",
+    messageId: mention.id,
+  });
   const lease = h.session.unread.reading("room");
   await lease.catchUp(bottom.id);
-  // Catch-up advances the channel frontier; it covers the mention, the
-  // broadcast and, by inheritance, older replies (NIP-RS effective(reply)).
-  expect(h.journal()?.state.frontiers).toEqual({ room: 20 });
-  expect(h.snapshot()).toMatchObject({ observedCount: 0, attentionCount: 0 });
-  for (const row of [mention, broadcast, reply, ordinaryReply])
+  expect(h.journal()?.localUnread[`msg:${mention.id}`]).toBeUndefined();
+  // The channel frontier, which every reply inherits (NIP-RS
+  // effective(reply)), stops before the unread reply in the viewer's thread.
+  // The top-level catch-up mark and message marks read the rest it showed.
+  expect(h.journal()?.state.frontiers).toEqual({
+    room: 11,
+    "activity:room": 20,
+    [`msg:${mention.id}`]: 15,
+    [`msg:${broadcast.id}`]: 16,
+  });
+  expect(h.snapshot()).toMatchObject({ observedCount: 1, attentionCount: 1 });
+  expect(h.session.unread.attention("room", reply.id).unread).toBe(true);
+  for (const row of [mention, broadcast, ordinaryReply])
     expect(h.session.unread.attention("room", row.id).unread).toBe(false);
-  h.emit([
-    message(h.alice, "room", "late old ordinary", 19),
-    message(h.alice, "room", "new", 21),
+  // Reading the thread lets the next catch-up move the channel frontier.
+  await h.session.unread.markThrough(
+    { kind: "thread", channelId: "room", rootId: own.id },
+    reply.id,
+  );
+  await lease.catchUp(bottom.id);
+  expect(h.journal()?.state.frontiers.room).toBe(20);
+  expect(h.snapshot()).toMatchObject({ observedCount: 0, attentionCount: 0 });
+  lease.dispose();
+});
+
+it("bottom catch-up reads every retained mention when more than 128 pile up behind a held reply", async () => {
+  const h = setup();
+  h.grant("room");
+  const own = message(h.viewer, "room", "my thread", 11);
+  const reply = message(h.alice, "room", "reply to me", 12, [
+    ["e", own.id, "", "reply"],
   ]);
-  // Only what is newer than the frontier is unread; an older late arrival is
-  // covered (the accepted ordering tradeoff).
-  expect(h.snapshot()).toMatchObject({ observedCount: 1, attentionCount: 0 });
+  // 129 top-level mentions — one more than a single observation's 128 receipts.
+  const mentions = Array.from({ length: 129 }, (_, i) =>
+    message(h.alice, "room", `mention ${i}`, 13 + i, [["p", h.viewer.pubkey]]),
+  );
+  const bottom = message(h.alice, "room", "bottom", 200);
+  h.emit([channelMetadata(h, "stream"), own, reply, ...mentions, bottom]);
+  const lease = h.session.unread.reading("room");
+  await lease.catchUp(bottom.id);
+  // The unread reply in the viewer's thread holds the channel frontier before
+  // it; the activity mark reads through the ordinary messages past it.
+  expect(h.journal()?.state.frontiers.room).toBe(11);
+  expect(h.journal()?.state.frontiers["activity:room"]).toBe(200);
+  // Every mention is read, including the oldest past the 128th: the activity
+  // mark does not cover mentions, so a single capped save would strand it.
+  for (const m of mentions)
+    expect(h.session.unread.attention("room", m.id).unread).toBe(false);
+  expect(h.session.unread.attention("room", reply.id).unread).toBe(true);
+  expect(h.snapshot()).toMatchObject({ observedCount: 1, attentionCount: 1 });
   lease.dispose();
 });
 
@@ -5063,8 +5106,8 @@ it("inbox groups a Solo chat's top-level timeline into one conversation, keeping
   const lease = h.session.unread.reading("chat");
   await lease.catchUp(bottom.id);
   expect(chat().find((item) => item.id === "chat:chat")?.unreadCount).toBe(0);
-  // The channel frontier now covers the older reply too.
-  expect(chat().find((item) => item.thread)?.unreadCount ?? 0).toBe(0);
+  // Reaching the bottom is not reading the viewer's thread: its reply stays.
+  expect(chat().find((item) => item.thread)?.unreadCount).toBe(1);
   lease.dispose();
 });
 
@@ -7130,6 +7173,65 @@ it.each(["dm", "frontier and clear", "clear only"] as const)(
     expect(w.journal().state.frontiers).toEqual(
       path === "clear only" ? { room: 12 } : {},
     );
+  },
+);
+
+it.each(["before", "during"] as const)(
+  "a channel dwell past a held reply cannot erase a Mark unread on a mention another window made %s its save",
+  async (when) => {
+    const w = sharedWindows((journal) => journal);
+    const own = message(w.viewer, "room", "my thread", 11);
+    const reply = message(w.alice, "room", "reply to me", 12, [
+      ["e", own.id, "", "reply"],
+    ]);
+    const mention = message(w.alice, "room", "mention", 13, [
+      ["p", w.viewer.pubkey],
+    ]);
+    const bottom = message(w.alice, "room", "bottom", 14);
+    for (const side of [w.a, w.b]) {
+      side.emit([
+        roster(w.relay, "room", [w.viewer.pubkey], 10),
+        metadata(w.relay, "room", "room", 10),
+        own,
+        reply,
+        mention,
+        bottom,
+      ]);
+      await side.unread.ensure();
+    }
+    // B's dwell past the held reply would read the mention by its receipt.
+    const lease = w.b.unread.reading("room");
+    const mark = () =>
+      w.a.unread.markUnreadLocal({
+        kind: "message",
+        channelId: "room",
+        messageId: mention.id,
+      });
+    if (when === "before") {
+      // B loads A's mark with a save of its own before it captures the
+      // receipts, so the mark is no newer than B's view of the journal.
+      await mark();
+      const before = w.b.unread.revision();
+      await w.b.unread.markUnreadLocal({
+        kind: "message",
+        channelId: "room",
+        messageId: own.id,
+      });
+      expect(w.b.unread.revision()).toBeGreaterThan(before + 1);
+      // The channel's reminder clearing refuses A's newer mark as before.
+      await lease.catchUp(bottom.id).catch(() => undefined);
+      // The receipts' save skips the newer mark and still saves the rest.
+      expect(w.journal().state.frontiers["activity:room"]).toBe(14);
+    } else {
+      const held = w.b.holdSave();
+      const dwell = lease.catchUp(bottom.id).catch(() => undefined);
+      await held.started;
+      await mark();
+      held.release();
+      await dwell;
+    }
+    lease.dispose();
+    expect(w.journal().localUnread[`msg:${mention.id}`]).toBeDefined();
   },
 );
 
