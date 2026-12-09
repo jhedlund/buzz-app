@@ -3357,16 +3357,20 @@ export function createUnread({
       };
       /** Channel catch-up after `from` through `cut`, without the channel
        * mark: the `activity:` mark, and the mentions and broadcasts there by
-       * message, at most the newest 128, as one observation reads. A message
-       * marked unread since this lease began, in any window, stays unread; an
-       * older reminder ends with its receipt, in the same save. */
+       * message. One observation reads at most 128 message receipts, so a
+       * larger backlog saves in newest-first batches of 128 under the same
+       * lease and manual-unread guards — the `activity:` mark covers ordinary
+       * messages only, so without this the oldest retained mentions past the
+       * 128th would stay unread after catch-up. A message marked unread since
+       * this lease began, in any window, stays unread; an older reminder ends
+       * with its receipt, in the same save. */
       const catchUpPast = (
         from: number,
         cut: number,
         state: ReadState,
         current: (journal: ReadJournal) => boolean,
       ) => {
-        const shown = (byChannel.get(channelId) ?? [])
+        const eligible = (byChannel.get(channelId) ?? [])
           .filter(
             (entry) =>
               entry.event.created_at > from &&
@@ -3377,31 +3381,48 @@ export function createUnread({
               manual(`msg:${entry.event.id}`) <= manualRevision &&
               isUnread(entry, state, false),
           )
-          .sort((a, b) => order(b.event, a.event))
-          .slice(0, 128);
-        // Saving a receipt clears its message's local unread, so a newer
-        // Mark as unread, in any window, rejects the save.
-        const locals = shown.map((entry) => `msg:${entry.event.id}`);
-        const marks = [
-          ...((state.frontiers[`activity:${channelId}`] ?? -1) < cut
+          .sort((a, b) => order(b.event, a.event));
+        const activity =
+          (state.frontiers[`activity:${channelId}`] ?? -1) < cut
             ? [{ key: `activity:${channelId}`, timestamp: cut, channelId }]
-            : []),
-          ...shown.map((entry) => ({
-            key: `msg:${entry.event.id}`,
-            timestamp: entry.event.created_at,
-            channelId,
-            ...(entry.rootId ? { rootId: entry.rootId } : {}),
-          })),
-        ];
-        if (!marks.length) return Promise.resolve();
-        return serialize(channelId, () =>
-          reads.readMessages(
-            marks,
-            undefined,
-            (journal) =>
-              current(journal) &&
-              locals.every((local) => manual(local, journal) <= manualRevision),
-          ),
+            : [];
+        const batches: (typeof eligible)[] = [];
+        for (let i = 0; i < eligible.length; i += 128)
+          batches.push(eligible.slice(i, i + 128));
+        // The activity mark alone still needs its save when nothing is shown.
+        if (!batches.length) {
+          if (!activity.length) return Promise.resolve();
+          batches.push([]);
+        }
+        // Saving a receipt clears its message's local unread, so a newer
+        // Mark as unread, in any window, rejects that batch's save.
+        return batches.reduce<Promise<void>>(
+          (prior, batch, index) =>
+            prior.then(async () => {
+              const locals = batch.map((entry) => `msg:${entry.event.id}`);
+              const marks = [
+                ...(index === 0 ? activity : []),
+                ...batch.map((entry) => ({
+                  key: `msg:${entry.event.id}`,
+                  timestamp: entry.event.created_at,
+                  channelId,
+                  ...(entry.rootId ? { rootId: entry.rootId } : {}),
+                })),
+              ];
+              if (!marks.length) return;
+              await serialize(channelId, () =>
+                reads.readMessages(
+                  marks,
+                  undefined,
+                  (journal) =>
+                    current(journal) &&
+                    locals.every(
+                      (local) => manual(local, journal) <= manualRevision,
+                    ),
+                ),
+              );
+            }),
+          Promise.resolve(),
         );
       };
       return Object.freeze({

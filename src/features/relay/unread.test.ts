@@ -4216,6 +4216,34 @@ it("bottom catch-up reads top-level mentions and broadcasts, never an unread rep
   lease.dispose();
 });
 
+it("bottom catch-up reads every retained mention when more than 128 pile up behind a held reply", async () => {
+  const h = setup();
+  h.grant("room");
+  const own = message(h.viewer, "room", "my thread", 11);
+  const reply = message(h.alice, "room", "reply to me", 12, [
+    ["e", own.id, "", "reply"],
+  ]);
+  // 129 top-level mentions — one more than a single observation's 128 receipts.
+  const mentions = Array.from({ length: 129 }, (_, i) =>
+    message(h.alice, "room", `mention ${i}`, 13 + i, [["p", h.viewer.pubkey]]),
+  );
+  const bottom = message(h.alice, "room", "bottom", 200);
+  h.emit([channelMetadata(h, "stream"), own, reply, ...mentions, bottom]);
+  const lease = h.session.unread.reading("room");
+  await lease.catchUp(bottom.id);
+  // The unread reply in the viewer's thread holds the channel frontier before
+  // it; the activity mark reads through the ordinary messages past it.
+  expect(h.journal()?.state.frontiers.room).toBe(11);
+  expect(h.journal()?.state.frontiers["activity:room"]).toBe(200);
+  // Every mention is read, including the oldest past the 128th: the activity
+  // mark does not cover mentions, so a single capped save would strand it.
+  for (const m of mentions)
+    expect(h.session.unread.attention("room", m.id).unread).toBe(false);
+  expect(h.session.unread.attention("room", reply.id).unread).toBe(true);
+  expect(h.snapshot()).toMatchObject({ observedCount: 1, attentionCount: 1 });
+  lease.dispose();
+});
+
 it("bottom catch-up covers older attention that arrives during its save", async () => {
   const h = setup();
   h.grant("room");
