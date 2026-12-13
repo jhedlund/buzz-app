@@ -121,7 +121,7 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # The notification-area icon that reopens and quits Buzz (tray.rs).
-tauri = { version = "=2.12.4", features = ["tray-icon"] }
+tauri = { version = "=2.13.0", features = ["tray-icon"] }
 webview2-com = "=0.39.1"
 windows-core = "=0.62.2"
 tauri-winrt-notification = "=0.8.1"
