@@ -539,6 +539,46 @@ export type GutterMark = Readonly<{
   open?(message: ChannelMessage): boolean;
 }>;
 
+/** A name for a thread's tab, from a plugin that keeps thread names, such
+ * as shared titles. The host asks only while a thread tab has no name the
+ * person gave it here, and asks contributions in contribution-key order; the
+ * first non-blank answer is the tab's label, cleaned to one line and cut to
+ * the host's tab-label length. `label` is called while rendering: answer
+ * from memory, at once, and never start work from it. `subscribe` tells the
+ * host that some label for `session` may have changed. A throwing call
+ * counts as no answer. */
+export type ThreadLabeler = Readonly<{
+  id: string;
+  title: string;
+  label(
+    session: RelaySession,
+    channelId: string,
+    rootId: string,
+  ): string | undefined;
+  subscribe(session: RelaySession, listener: () => void): () => void;
+  /** Optional: renaming a thread tab renames the thread where this plugin
+   * keeps names. The first labeler, in contribution-key order, that offers it
+   * handles every thread tab. The host shows `label` in place of Rename tab
+   * and `note` under the name field, so the person knows who will see the
+   * name, and saves only on Enter. */
+  rename?: ThreadRename;
+}>;
+/** What `registerThreadLabel` supports on this host. */
+export type ThreadLabelSupport = Readonly<{ renames: true }>;
+export type ThreadRename = Readonly<{
+  /** The tab menu entry, such as "Rename thread". */
+  label: string;
+  /** Who sees the name, shown while editing. */
+  note: string;
+  /** `name` is trimmed; "" clears it. Resolve once saved; reject to refuse,
+   * and the host keeps the name as the tab's own, on this device only. */
+  save(
+    session: RelaySession,
+    channelId: string,
+    rootId: string,
+    name: string,
+  ): Promise<void>;
+}>;
 export type ConversationExtensions = Readonly<{
   gutterMarks?: ContributionReader<GutterMark>;
   attachments?: ContributionReader<AttachmentRenderer>;
@@ -559,6 +599,7 @@ export type ConversationExtensions = Readonly<{
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
+  threadLabels?: ContributionReader<ThreadLabeler>;
 }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
  * agent a channel is assigned to. While the composer holds nothing the viewer
