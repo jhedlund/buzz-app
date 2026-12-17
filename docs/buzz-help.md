@@ -1157,7 +1157,10 @@ started with, plus `%USERPROFILE%\.local\bin`.
 
 - DMs hold up to nine people; agents don't count.
 - No one can remove a person from a DM, but anyone in it can remove any agent.
-- 10 attachments per message. Paste long text as a file.
+- 10 attachments per message. When attachments are available in a new
+  message, a normal paste over 10,000 characters or 200 lines becomes a text
+  file that uploads on Send. To keep it in the message, use Paste as plain text
+  or choose **Paste inline instead**. The message length limit still applies.
   On the macOS desktop app, you can also paste HEIC or TIFF screenshots as
   image attachments.
 - A canvas holds up to 256 KiB.
