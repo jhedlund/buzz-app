@@ -17,9 +17,12 @@ export function UnreadIndicatorSettings({
   const state = useSyncExternalStore(indicator.subscribe, indicator.snapshot);
   const [checking, checkPermission] = usePermissionCheck(indicator.refresh);
   if (!indicator.available) return null;
+  const taskbar = indicator.place === "taskbar";
   return (
     <div className="space-y-3">
-      <InlineHeader title="Dock unread badge" />
+      <InlineHeader
+        title={taskbar ? "Taskbar unread badge" : "Dock unread badge"}
+      />
       <SettingsGroup>
         <SwitchPreferenceRow
           label="Show a dot for other unread messages"
@@ -28,60 +31,69 @@ export function UnreadIndicatorSettings({
           onCheckedChange={indicator.setUnreadDot}
         />
       </SettingsGroup>
-      <SettingsGroup layout="form">
-        {state.permission === "unavailable" && (
-          <p className="text-body-sm text-subtle">
-            Dock badges require a bundled macOS app and aren’t available from
-            the development server.
-          </p>
-        )}
-        {state.permission !== "unavailable" && (
-          <p role="status" className="text-body-sm text-muted">
-            {state.requesting
-              ? "Waiting for system permission…"
-              : {
-                  default:
-                    "Allow notifications and badges to show the unread dot.",
-                  setup: "Set up Dock badges to show the unread dot.",
-                  enabled: "Buzz can show Dock badges.",
-                  disabled: "Dock badges for Buzz are off in System Settings.",
-                  denied: "Notifications for Buzz are off in System Settings.",
-                }[state.permission]}
-          </p>
-        )}
-        {state.permission !== "unavailable" && (
-          <div className="flex flex-wrap gap-2">
-            {(state.permission === "default" ||
-              state.permission === "setup") && (
+      {!taskbar && (
+        <SettingsGroup layout="form">
+          {state.permission === "unavailable" && (
+            <p className="text-body-sm text-subtle">
+              Dock badges require a bundled macOS app and aren’t available from
+              the development server.
+            </p>
+          )}
+          {state.permission !== "unavailable" && (
+            <p role="status" className="text-body-sm text-muted">
+              {state.requesting
+                ? "Waiting for system permission…"
+                : {
+                    default:
+                      "Allow notifications and badges to show the unread dot.",
+                    setup: "Set up Dock badges to show the unread dot.",
+                    enabled: "Buzz can show Dock badges.",
+                    disabled:
+                      "Dock badges for Buzz are off in System Settings.",
+                    denied:
+                      "Notifications for Buzz are off in System Settings.",
+                  }[state.permission]}
+            </p>
+          )}
+          {state.permission !== "unavailable" && (
+            <div className="flex flex-wrap gap-2">
+              {(state.permission === "default" ||
+                state.permission === "setup") && (
+                <Button
+                  type="button"
+                  disabled={state.requesting}
+                  onClick={() => void indicator.request()}
+                >
+                  {state.permission === "setup"
+                    ? "Set up Dock badges"
+                    : "Allow notifications and badges"}
+                </Button>
+              )}
+              {(state.permission === "disabled" ||
+                state.permission === "denied") && (
+                <Button type="button" onClick={indicator.openSettings}>
+                  Open System Settings
+                </Button>
+              )}
               <Button
                 type="button"
                 disabled={state.requesting}
-                onClick={() => void indicator.request()}
+                loading={checking}
+                onClick={checkPermission}
               >
-                {state.permission === "setup"
-                  ? "Set up Dock badges"
-                  : "Allow notifications and badges"}
+                Check Dock permission
               </Button>
-            )}
-            {(state.permission === "disabled" ||
-              state.permission === "denied") && (
-              <Button type="button" onClick={indicator.openSettings}>
-                Open System Settings
-              </Button>
-            )}
-            <Button
-              type="button"
-              disabled={state.requesting}
-              loading={checking}
-              onClick={checkPermission}
-            >
-              Check Dock permission
-            </Button>
-          </div>
-        )}
-      </SettingsGroup>
+            </div>
+          )}
+        </SettingsGroup>
+      )}
       {active && state.error && (
-        <ToastNotice title="Dock badge unavailable" description={state.error} />
+        <ToastNotice
+          title={
+            taskbar ? "Taskbar badge unavailable" : "Dock badge unavailable"
+          }
+          description={state.error}
+        />
       )}
     </div>
   );

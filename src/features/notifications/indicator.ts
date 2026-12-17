@@ -19,6 +19,8 @@ function readDot(storage: DotStorage | undefined) {
 }
 
 export interface IndicatorPlatform {
+  /** Where the badge shows. The taskbar has no permission to manage. */
+  place?: "Dock" | "taskbar";
   permission(request: boolean): Promise<IndicatorPermission>;
   set(label: string | null): Promise<void>;
   /** Opens the System Settings pane that holds the Dock badge switch. */
@@ -26,15 +28,18 @@ export interface IndicatorPlatform {
 }
 export function indicatorPlatform(): IndicatorPlatform | undefined {
   const os = globalThis.navigator?.platform ?? "";
-  if (!isTauri() || !/Mac/i.test(os)) return;
+  if (!isTauri()) return;
+  const mac = /Mac/i.test(os);
+  if (!mac && !/Win/i.test(os)) return;
   return {
+    place: mac ? "Dock" : "taskbar",
     permission: (request) => invoke("dock_permission", { request }),
     set: (label) =>
       invoke("unread_indicator_set", {
         unread: label !== null,
         label: label === "•" ? null : label,
       }),
-    openSettings: () => invoke("open_notification_settings"),
+    ...(mac && { openSettings: () => invoke("open_notification_settings") }),
   };
 }
 
@@ -136,6 +141,7 @@ export function createUnreadIndicator(
   }
   return {
     available: !!platform,
+    place: platform?.place ?? "Dock",
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
