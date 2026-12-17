@@ -50,14 +50,25 @@ pub(crate) fn unread_indicator_set<R: tauri::Runtime>(
         .map_err(|e| e.to_string());
     #[cfg(target_os = "windows")]
     return {
-        let overlay = badge_label(unread, label)?.map(|label| overlay::render(&label));
+        use tauri::Manager;
+        let label = badge_label(unread, label)?;
+        let overlay = label.as_deref().map(overlay::render);
         window
             .set_overlay_icon(
                 overlay
                     .as_deref()
                     .map(|rgba| tauri::image::Image::new(rgba, overlay::SIZE, overlay::SIZE)),
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // A closed window leaves the taskbar, so the notification-area icon
+        // carries the same badge.
+        crate::tray::show_badge(
+            window.app_handle(),
+            label.as_deref(),
+            overlay.as_deref(),
+            overlay::SIZE,
+        )
+        .map_err(|e| e.to_string())
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

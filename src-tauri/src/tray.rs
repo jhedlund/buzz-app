@@ -77,6 +77,84 @@ pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Puts the taskbar's unread badge on Buzz's icon too, and says what it means
+/// in the tooltip. Without the icon there is nothing to badge.
+pub(crate) fn show_badge<R: Runtime>(
+    app: &AppHandle<R>,
+    label: Option<&str>,
+    overlay: Option<&[u8]>,
+    overlay_size: u32,
+) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let Some(icon) = app.default_window_icon() else {
+        return Ok(());
+    };
+    let (width, height) = (icon.width(), icon.height());
+    let image = match overlay {
+        Some(overlay) => tauri::image::Image::new_owned(
+            badged(icon.rgba(), width, height, overlay, overlay_size),
+            width,
+            height,
+        ),
+        None => icon.clone().to_owned(),
+    };
+    tray.set_icon(Some(image))?;
+    tray.set_tooltip(Some(tooltip(label)))
+}
+
+fn tooltip(label: Option<&str>) -> String {
+    match label {
+        None => "Buzz".into(),
+        Some("•") => "Buzz: unread messages".into(),
+        Some(count) => format!("Buzz: {count} unread"),
+    }
+}
+
+/// `base` with the square `overlay` drawn over its lower-right corner, at
+/// the share of the icon a taskbar overlay takes.
+fn badged(base: &[u8], width: u32, height: u32, overlay: &[u8], overlay_size: u32) -> Vec<u8> {
+    let mut out = base.to_vec();
+    let side = (width.min(height) * 5 / 8).max(1);
+    let (left, top) = (width - side, height - side);
+    // 4x4 samples per pixel, so the badge resamples cleanly in either direction.
+    for y in 0..side {
+        for x in 0..side {
+            let mut sum = [0f32; 4];
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let u = ((x as f32 + (sx as f32 + 0.5) / 4.0) * overlay_size as f32
+                        / side as f32) as u32;
+                    let v = ((y as f32 + (sy as f32 + 0.5) / 4.0) * overlay_size as f32
+                        / side as f32) as u32;
+                    let i = ((v.min(overlay_size - 1) * overlay_size + u.min(overlay_size - 1)) * 4)
+                        as usize;
+                    let a = overlay[i + 3] as f32 / 255.0;
+                    for c in 0..3 {
+                        sum[c] += overlay[i + c] as f32 * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            let src_a = sum[3] / 16.0;
+            if src_a == 0.0 {
+                continue;
+            }
+            let i = (((top + y) * width + left + x) * 4) as usize;
+            let dst_a = out[i + 3] as f32 / 255.0;
+            let a = src_a + dst_a * (1.0 - src_a);
+            for c in 0..3 {
+                let src = sum[c] / 16.0; // premultiplied
+                let dst = out[i + c] as f32 * dst_a;
+                out[i + c] = ((src + dst * (1.0 - src_a)) / a).round().min(255.0) as u8;
+            }
+            out[i + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
 /// Whether Buzz's icon is in the notification area, so a closed window can
 /// come back.
 pub(crate) fn installed<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -150,6 +228,38 @@ mod tests {
         assert!(!installed(app.handle()));
         install(app.handle()).expect("tray icon");
         assert!(installed(app.handle()));
+    }
+
+    #[test]
+    fn badge_covers_the_lower_right_corner_only() {
+        let (w, h) = (32, 32);
+        let base: Vec<u8> = [10, 20, 30, 255].repeat((w * h) as usize);
+        let overlay: Vec<u8> = [200, 0, 0, 255].repeat(16 * 16);
+        let out = badged(&base, w, h, &overlay, 16);
+        let px = |x: u32, y: u32| &out[((y * w + x) * 4) as usize..][..4];
+        assert_eq!(px(0, 0), &[10, 20, 30, 255]);
+        assert_eq!(px(11, 31), &[10, 20, 30, 255], "left of the badge");
+        assert_eq!(px(31, 11), &[10, 20, 30, 255], "above the badge");
+        assert_eq!(px(12, 12), &[200, 0, 0, 255]);
+        assert_eq!(px(31, 31), &[200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn badge_keeps_the_icon_through_transparent_overlay_and_onto_a_clear_icon() {
+        let clear = vec![0u8; 8 * 8 * 4];
+        let half: Vec<u8> = [255, 255, 255, 128].repeat(4);
+        let out = badged(&clear, 8, 8, &half, 2);
+        assert_eq!(&out[(7 * 8 + 7) * 4..][..4], &[255, 255, 255, 128]);
+        let base: Vec<u8> = [10, 20, 30, 255].repeat(64);
+        let none = vec![0u8; 2 * 2 * 4];
+        assert_eq!(badged(&base, 8, 8, &none, 2), base);
+    }
+
+    #[test]
+    fn tooltip_says_what_the_badge_means() {
+        assert_eq!(tooltip(None), "Buzz");
+        assert_eq!(tooltip(Some("•")), "Buzz: unread messages");
+        assert_eq!(tooltip(Some("12")), "Buzz: 12 unread");
     }
 
     #[test]
