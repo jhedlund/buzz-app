@@ -1113,7 +1113,8 @@ mentions of you. When the count is zero, unread messages in unmuted
 conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
 plugin can replace the badge with its own number, and its description explains
-what the number counts. Buzz still owns badge permission.
+what the number counts. Buzz still owns badge permission. On Windows the same
+badge appears on the Buzz taskbar button and needs no permission.
 
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a
