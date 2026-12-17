@@ -1,4 +1,5 @@
 //! Dock and banner permissions share one macOS UserNotifications settings source.
+//! Windows draws the same badge as a taskbar overlay, which needs no permission.
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -8,7 +9,7 @@ pub(crate) enum Permission {
     Default,
     #[cfg(target_os = "macos")]
     Setup,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     Enabled,
     #[cfg(target_os = "macos")]
     Disabled,
@@ -17,7 +18,7 @@ pub(crate) enum Permission {
     Unavailable,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn badge_label(unread: bool, label: Option<String>) -> Result<Option<String>, String> {
     if !unread {
         return Ok(None);
@@ -47,10 +48,32 @@ pub(crate) fn unread_indicator_set<R: tauri::Runtime>(
     return window
         .set_badge_label(badge_label(unread, label)?)
         .map_err(|e| e.to_string());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return {
+        use tauri::Manager;
+        let label = badge_label(unread, label)?;
+        let overlay = label.as_deref().map(overlay::render);
+        window
+            .set_overlay_icon(
+                overlay
+                    .as_deref()
+                    .map(|rgba| tauri::image::Image::new(rgba, overlay::SIZE, overlay::SIZE)),
+            )
+            .map_err(|e| e.to_string())?;
+        // A closed window leaves the taskbar, so the notification-area icon
+        // carries the same badge.
+        crate::tray::show_badge(
+            window.app_handle(),
+            label.as_deref(),
+            overlay.as_deref(),
+            overlay::SIZE,
+        )
+        .map_err(|e| e.to_string())
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (unread, label);
-        Err("Dock badges are only available on macOS".into())
+        Err("Unread badges are only available on macOS and Windows".into())
     }
 }
 
@@ -66,16 +89,133 @@ pub(crate) async fn dock_permission<R: tauri::Runtime>(
     return tauri::async_runtime::spawn_blocking(move || macos::permission(request))
         .await
         .map_err(|error| error.to_string())?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = request;
+        Ok(Permission::Enabled)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = request;
         Ok(Permission::Unavailable)
     }
 }
 
+/// The taskbar overlay: a red disc holding the count, or empty for the dot.
+#[cfg(any(target_os = "windows", test))]
+mod overlay {
+    /// Windows shows overlays at 16px at 100% scaling; 32px stays sharp at 200%.
+    pub(super) const SIZE: u32 = 32;
+    const RED: [u8; 3] = [0xD1, 0x34, 0x38];
+    /// 3x5 glyphs, one row per entry, high bit on the left.
+    fn glyph(c: char) -> Option<[u8; 5]> {
+        Some(match c {
+            '0' => [7, 5, 5, 5, 7],
+            '1' => [2, 6, 2, 2, 7],
+            '2' => [7, 1, 7, 4, 7],
+            '3' => [7, 1, 7, 1, 7],
+            '4' => [5, 5, 7, 1, 1],
+            '5' => [7, 4, 7, 1, 7],
+            '6' => [7, 4, 7, 5, 7],
+            '7' => [7, 1, 1, 1, 1],
+            '8' => [7, 5, 7, 5, 7],
+            '9' => [7, 5, 7, 1, 7],
+            '+' => [0, 2, 7, 2, 0],
+            _ => return None,
+        })
+    }
+
+    pub(super) fn render(label: &str) -> Vec<u8> {
+        let size = SIZE as usize;
+        let mut rgba = vec![0u8; size * size * 4];
+        // 4x4 supersampling keeps the disc edge smooth once Windows scales it.
+        let radius = size as f32 / 2.0;
+        for y in 0..size {
+            for x in 0..size {
+                let mut covered = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - radius;
+                        let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - radius;
+                        if dx * dx + dy * dy <= radius * radius {
+                            covered += 1;
+                        }
+                    }
+                }
+                let i = (y * size + x) * 4;
+                rgba[i..i + 3].copy_from_slice(&RED);
+                rgba[i + 3] = (covered * 255 / 16) as u8;
+            }
+        }
+        let glyphs: Vec<[u8; 5]> = label.chars().filter_map(glyph).collect();
+        if glyphs.is_empty() {
+            return rgba;
+        }
+        let scale = match glyphs.len() {
+            1 => 4,
+            2 => 3,
+            _ => 2,
+        };
+        let width = (glyphs.len() * 4 - 1) * scale;
+        let left = (size - width) / 2;
+        let top = (size - 5 * scale) / 2;
+        for (n, rows) in glyphs.iter().enumerate() {
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..3 {
+                    if bits & (4 >> col) == 0 {
+                        continue;
+                    }
+                    for py in 0..scale {
+                        for px in 0..scale {
+                            let x = left + (n * 4 + col) * scale + px;
+                            let y = top + row * scale + py;
+                            let i = (y * size + x) * 4;
+                            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                        }
+                    }
+                }
+            }
+        }
+        rgba
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::badge_label;
+    use super::{badge_label, overlay};
+
+    fn white(rgba: &[u8]) -> Vec<(usize, usize)> {
+        let size = overlay::SIZE as usize;
+        rgba.chunks(4)
+            .enumerate()
+            .filter(|(_, p)| p == &[255, 255, 255, 255])
+            .map(|(i, _)| (i % size, i / size))
+            .collect()
+    }
+
+    #[test]
+    fn overlay_draws_a_plain_disc_for_the_dot_and_keeps_counts_inside_it() {
+        let size = overlay::SIZE as usize;
+        let dot = overlay::render("•");
+        assert_eq!(dot.len(), size * size * 4);
+        assert!(white(&dot).is_empty());
+        let centre = (size / 2 * size + size / 2) * 4;
+        assert_eq!(dot[centre + 3], 255);
+        assert_eq!(dot[3], 0, "corners stay transparent");
+        let r = size as f32 / 2.0;
+        for label in ["1", "8", "42", "99", "99+"] {
+            let text = white(&overlay::render(label));
+            assert!(!text.is_empty(), "{label} draws text");
+            for (x, y) in text {
+                let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+                assert!(
+                    dx * dx + dy * dy < (r - 1.0) * (r - 1.0),
+                    "{label} at {x},{y}"
+                );
+            }
+        }
+        assert_ne!(white(&overlay::render("42")), white(&overlay::render("24")));
+    }
 
     #[test]
     fn numeric_labels_replace_the_dot_until_the_indicator_clears() {

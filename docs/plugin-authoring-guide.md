@@ -143,8 +143,8 @@ and commands start working once `apply` finishes; `uiContext` reads live state
 from `apply` on. Kept `commands`, `shortcuts` and `uiContext` handles go quiet
 once the plugin stops or reloads, and stay quiet if it comes back.
 
-One eligible plugin owner can replace the macOS Dock unread dot with a positive,
-bounded count. Host-shipped plugins take precedence. If none contribute,
+One eligible plugin owner can replace the unread dot on the macOS Dock or the
+Windows taskbar button with a positive, bounded count. Host-shipped plugins take precedence. If none contribute,
 exactly one external plugin must contribute for its badges to be eligible.
 The lowest finite `order` wins across eligible badges, including badges from
 different host-shipped plugins. The contribution key breaks ties.
