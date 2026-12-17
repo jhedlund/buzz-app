@@ -74,6 +74,21 @@ it("sends an interactive sign-in to Settings to sign in again, never to a key", 
   );
 });
 
+it.each([
+  { mode: "own-setup", savedKey: false },
+  { mode: "own-setup", savedKey: true },
+  { mode: "api-key" },
+] as const)(
+  "offers the Claude CLI sign-in beside a key when Buzz refuses a turn ($mode, $savedKey)",
+  (recovery) => {
+    // A setup without an interactive sign-in can also run on the person's own
+    // Claude login, so a lapsed login is fixed with the CLI as well as a key.
+    expect(explainClaudeTurnError(REFUSED, context(recovery))).toBe(
+      `Claude isn't signed in. Sign in again with the Claude CLI or add an API key in [Settings](${settings}).`,
+    );
+  },
+);
+
 it("never says a replaced API key fixes an expired token", () => {
   expect(
     explainClaudeTurnError(TOKEN_EXPIRED, context({ mode: "api-key" })),

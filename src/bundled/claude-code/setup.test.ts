@@ -11,7 +11,12 @@ import manifest from "./manifest.json";
 import { PROTECTED_CLAUDE_ROOT, PROTECTED_CLAUDE_VERSION } from "./security";
 import { PROCESS_LIMIT } from "./sessions";
 import { ClaudeAuth, type Step } from "./auth";
-import { checkClaude, ClaudeSetup, MIN_VERSION } from "./setup";
+import {
+  BUSY_RECHECK_MS,
+  checkClaude,
+  ClaudeSetup,
+  MIN_VERSION,
+} from "./setup";
 
 /** Native's Claude key store (`claude_key.rs`): whether a key is saved. */
 const nativeKey = vi.hoisted(() => ({ saved: true }));
@@ -335,6 +340,182 @@ it("reports the version and whether an API key is saved", async () => {
   const refreshing = setup.check();
   expect(setup.providerSnapshot()).toEqual({ readiness: "ready" });
   await refreshing;
+});
+
+it("holds readiness neutral when a full host can't check the setup, rather than prompt for a key (#4170)", async () => {
+  nativeKey.saved = false;
+  const spawn: Spawn = async (id, options = {}) => {
+    const command = `${id} ${(options.args ?? []).join(" ")}`.trim();
+    if (command === "claude auth status --json") throw PROCESS_LIMIT;
+    queueMicrotask(() => {
+      if (command === "claude --version")
+        options.onStdout?.("2.1.280 (Claude Code)\n");
+    });
+    return {
+      write: async () => undefined,
+      end: async () => undefined,
+      kill: async () => undefined,
+      exited: new Promise<number | null>((resolve) =>
+        setTimeout(() => resolve(0), 0),
+      ),
+    };
+  };
+  // A full host surfaces the limit rather than reporting a signed-in user out.
+  await expect(checkClaude(spawn, new ClaudeAuth(spawn))).rejects.toBe(
+    PROCESS_LIMIT,
+  );
+  // With no prior status to hold, the card stays in its checking state instead
+  // of telling the user to add a key they may not need.
+  const setup = setupFor(spawn);
+  await setup.check();
+  expect(setup.providerSnapshot()).toEqual({ readiness: "checking" });
+});
+
+it("defers a busy setup check for a watching surface without spinning, and recovers when a slot frees", async () => {
+  vi.useFakeTimers();
+  try {
+    nativeKey.saved = false;
+    let full = true;
+    const calls: string[] = [];
+    const spawn: Spawn = async (id, options = {}) => {
+      const command = `${id} ${(options.args ?? []).join(" ")}`.trim();
+      calls.push(command);
+      if (command === "claude --version")
+        options.onStdout?.("2.1.280 (Claude Code)\n");
+      if (command === "claude auth status --json") {
+        if (full) throw PROCESS_LIMIT;
+        options.onStdout?.('{"loggedIn": true}');
+      }
+      return {
+        write: async () => undefined,
+        end: async () => undefined,
+        kill: async () => undefined,
+        exited: Promise.resolve(0),
+      };
+    };
+    const setup = setupFor(spawn);
+    // A catalog surface subscribes while mounted and re-checks whenever the
+    // status is unknown and not checking.
+    const unsubscribe = setup.subscribe(() => undefined);
+    await setup.check();
+    // Nothing known yet: neutral, not signed out, and left "checking" so the
+    // surface's effect does not immediately re-run the check.
+    expect(setup.providerSnapshot()).toEqual({ readiness: "checking" });
+    expect(setup.snapshot().checking).toBe(true);
+    const afterFirst = calls.length;
+    await Promise.resolve();
+    expect(calls.length).toBe(afterFirst);
+    // A slot frees; the scheduled backoff re-check recovers on its own.
+    full = false;
+    await vi.advanceTimersByTimeAsync(BUSY_RECHECK_MS);
+    expect(setup.providerSnapshot()).toEqual({ readiness: "ready" });
+    unsubscribe();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("drops the deferred checking state when the catalog closes, so reopening re-checks after a slot frees", async () => {
+  vi.useFakeTimers();
+  try {
+    nativeKey.saved = false;
+    let full = true;
+    const calls: string[] = [];
+    const spawn: Spawn = async (id, options = {}) => {
+      const command = `${id} ${(options.args ?? []).join(" ")}`.trim();
+      calls.push(command);
+      if (command === "claude --version")
+        options.onStdout?.("2.1.280 (Claude Code)\n");
+      if (command === "claude auth status --json") {
+        if (full) throw PROCESS_LIMIT;
+        options.onStdout?.('{"loggedIn": true}');
+      }
+      return {
+        write: async () => undefined,
+        end: async () => undefined,
+        kill: async () => undefined,
+        exited: Promise.resolve(0),
+      };
+    };
+    const setup = setupFor(spawn);
+    const close = setup.subscribe(() => undefined);
+    await setup.check();
+    expect(setup.snapshot().checking).toBe(true);
+    // The surface closes mid-backoff: the pending re-check is cancelled and the
+    // held checking state dropped, so nothing is left stuck at "checking".
+    close();
+    expect(setup.snapshot().checking).toBe(false);
+    const afterClose = calls.length;
+    await vi.advanceTimersByTimeAsync(BUSY_RECHECK_MS * 4);
+    expect(calls.length).toBe(afterClose);
+    // A slot frees and the catalog reopens: its effect re-checks and recovers,
+    // rather than reading a stuck "checking" until the instance is recreated.
+    full = false;
+    setup.subscribe(() => undefined);
+    await setup.check();
+    expect(setup.providerSnapshot()).toEqual({ readiness: "ready" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/** A host whose process cap refuses every `claude` while `full.on`. */
+function cappedHost(full: { on: boolean }) {
+  const calls: string[] = [];
+  const spawn: Spawn = async (id, options = {}) => {
+    const command = `${id} ${(options.args ?? []).join(" ")}`.trim();
+    calls.push(command);
+    if (full.on) throw PROCESS_LIMIT;
+    if (command === "claude --version")
+      options.onStdout?.("2.1.280 (Claude Code)\n");
+    if (command === "claude auth status --json")
+      options.onStdout?.('{"loggedIn": true}');
+    return {
+      write: async () => undefined,
+      end: async () => undefined,
+      kill: async () => undefined,
+      exited: Promise.resolve(0),
+    };
+  };
+  return { spawn, calls };
+}
+
+it("recovers when a full host refuses even the version check, once a slot frees", async () => {
+  vi.useFakeTimers();
+  try {
+    nativeKey.saved = false;
+    const full = { on: true };
+    const { spawn } = cappedHost(full);
+    await expect(checkClaude(spawn, new ClaudeAuth(spawn))).rejects.toBe(
+      PROCESS_LIMIT,
+    );
+    const setup = setupFor(spawn);
+    const unsubscribe = setup.subscribe(() => undefined);
+    await setup.check();
+    // Unknown, not an error: neutral and held, waiting on the backoff.
+    expect(setup.snapshot().status).toBeUndefined();
+    expect(setup.providerSnapshot()).toEqual({ readiness: "checking" });
+    full.on = false;
+    await vi.advanceTimersByTimeAsync(BUSY_RECHECK_MS);
+    expect(setup.providerSnapshot()).toEqual({ readiness: "ready" });
+    unsubscribe();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a ready setup ready when a full host refuses the version check", async () => {
+  nativeKey.saved = false;
+  const full = { on: false };
+  const { spawn } = cappedHost(full);
+  const setup = setupFor(spawn);
+  await setup.check();
+  expect(setup.providerSnapshot()).toEqual({ readiness: "ready" });
+  const before = setup.snapshot().status;
+  full.on = true;
+  await setup.check();
+  expect(setup.snapshot().status).toEqual(before);
+  expect(setup.providerSnapshot()).toEqual({ readiness: "ready" });
 });
 
 /** An authentication that signs in interactively, as a build may. */
