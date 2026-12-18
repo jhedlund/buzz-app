@@ -15,6 +15,8 @@ pub(crate) enum Permission {
     Disabled,
     #[cfg(target_os = "macos")]
     Denied,
+    // Windows always reports Enabled.
+    #[cfg(not(target_os = "windows"))]
     Unavailable,
 }
 
