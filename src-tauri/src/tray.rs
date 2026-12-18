@@ -86,8 +86,9 @@ pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Puts the taskbar's unread badge on Buzz's icon too, and says what it means
-/// in the tooltip. Without the icon there is nothing to badge.
+/// Marks Buzz's icon with a red dot while anything is unread; the tooltip
+/// gives the count. A number is too small to read at this size. Without the
+/// icon there is nothing to mark.
 pub(crate) fn show_badge<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> tauri::Result<()> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
@@ -96,10 +97,10 @@ pub(crate) fn show_badge<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) ->
         return Ok(());
     };
     let image = match label {
-        Some(label) => {
-            let size = small_icon_size();
+        Some(_) => {
+            let size = crate::dock::overlay::size();
             tauri::image::Image::new_owned(
-                badged(icon.rgba(), icon.width(), icon.height(), size, label),
+                badged(icon.rgba(), icon.width(), icon.height(), size),
                 size,
                 size,
             )
@@ -108,17 +109,6 @@ pub(crate) fn show_badge<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) ->
     };
     tray.set_icon(Some(image))?;
     tray.set_tooltip(Some(tooltip(label)))
-}
-
-/// The notification area's icon size in pixels: 16 at 100% scaling.
-fn small_icon_size() -> u32 {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
-    // SAFETY: GetSystemMetrics takes no pointers and has no preconditions.
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    u32::try_from(size)
-        .ok()
-        .filter(|size| (12..=64).contains(size))
-        .unwrap_or(16)
 }
 
 /// The taskbar overlay last drawn, and its side. Hiding the window removes
@@ -191,13 +181,12 @@ fn tooltip(label: Option<&str>) -> String {
     }
 }
 
-/// `base` resampled to `size` pixels with the badge in its top-right corner,
-/// where the taskbar shows its own. The badge is drawn at the final size, not
-/// scaled down from a larger one, so its digit stays sharp; at this size two
-/// digits don't fit, so 10 and up read "9+".
-fn badged(base: &[u8], width: u32, height: u32, size: u32, label: &str) -> Vec<u8> {
+/// `base` resampled to `size` pixels with a red dot in its top-right corner,
+/// where the taskbar shows its badge, drawn at the final size so its edge
+/// stays sharp.
+fn badged(base: &[u8], width: u32, height: u32, size: u32) -> Vec<u8> {
     let mut out = resample(base, width, height, size);
-    let side = (size * 5 + 4) / 8;
+    let side = (size * 9).div_ceil(16);
     let left = size - side;
     let radius = side as f32 / 2.0;
     for y in 0..side {
@@ -215,43 +204,6 @@ fn badged(base: &[u8], width: u32, height: u32, size: u32, label: &str) -> Vec<u
             if covered > 0 {
                 let i = ((y * size + left + x) * 4) as usize;
                 over(&mut out[i..i + 4], BADGE_RED, covered as f32 / 16.0);
-            }
-        }
-    }
-    let text = match label.chars().count() {
-        1 => label,
-        _ => "9+",
-    };
-    let glyphs: Vec<[u8; 5]> = text
-        .chars()
-        .filter_map(crate::dock::overlay::glyph)
-        .collect();
-    if glyphs.is_empty() {
-        return out;
-    }
-    let columns = (glyphs.len() * 4 - 1) as u32;
-    let scale = (1..=4)
-        .rev()
-        .find(|scale| columns * scale + 2 <= side && 5 * scale + 4 <= side)
-        .unwrap_or(1);
-    let text_left = left + side.saturating_sub(columns * scale).div_ceil(2);
-    let text_top = side.saturating_sub(5 * scale).div_ceil(2);
-    for (n, rows) in glyphs.iter().enumerate() {
-        for (row, bits) in rows.iter().enumerate() {
-            for col in 0..3 {
-                if bits & (4 >> col) == 0 {
-                    continue;
-                }
-                for py in 0..scale {
-                    for px in 0..scale {
-                        let x = text_left + (n as u32 * 4 + col) * scale + px;
-                        let y = text_top + row as u32 * scale + py;
-                        if x < size && y < size {
-                            let i = ((y * size + x) * 4) as usize;
-                            out[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
-                        }
-                    }
-                }
             }
         }
     }
@@ -383,18 +335,10 @@ mod tests {
         assert!(installed(app.handle()));
     }
 
-    fn white(rgba: &[u8], size: u32) -> Vec<(u32, u32)> {
-        rgba.chunks(4)
-            .enumerate()
-            .filter(|(_, p)| p == &[255, 255, 255, 255])
-            .map(|(i, _)| (i as u32 % size, i as u32 / size))
-            .collect()
-    }
-
     #[test]
-    fn tray_badge_sits_top_right_at_the_tray_size_with_a_sharp_digit() {
+    fn tray_badge_is_a_red_dot_top_right_at_the_tray_size() {
         let base: Vec<u8> = [10, 20, 30, 255].repeat(64 * 64);
-        let out = badged(&base, 64, 64, 16, "1");
+        let out = badged(&base, 64, 64, 16);
         assert_eq!(out.len(), 16 * 16 * 4);
         let px = |x: u32, y: u32| &out[((y * 16 + x) * 4) as usize..][..4];
         assert_eq!(px(0, 15), &[10, 20, 30, 255], "bottom-left keeps the icon");
@@ -404,22 +348,10 @@ mod tests {
             &[10, 20, 30, 255],
             "bottom-right keeps the icon"
         );
-        assert_eq!(&px(8, 5)[..3], &BADGE_RED, "disc fills its middle");
-        let digit = white(&out, 16);
-        // "1" is 8 pixels of the 3x5 font at 1:1.
-        assert_eq!(digit.len(), 8);
-        assert!(digit.iter().all(|&(x, y)| x >= 6 && y < 10));
-    }
-
-    #[test]
-    fn tray_badge_shows_nine_plus_for_two_digits_and_no_digit_for_the_dot() {
-        let base = vec![0u8; 32 * 32 * 4];
-        let nine_plus = badged(&base, 32, 32, 16, "9+");
-        assert_eq!(badged(&base, 32, 32, 16, "42"), nine_plus);
-        assert_eq!(badged(&base, 32, 32, 16, "99+"), nine_plus);
-        assert!(white(&badged(&base, 32, 32, 16, "•"), 16).is_empty());
-        // Larger tray icons scale the digit up while it still fits the disc.
-        assert_eq!(white(&badged(&base, 32, 32, 32, "1"), 32).len(), 8 * 3 * 3);
+        // A 9px dot centred at (11.5, 4.5): solid red, with nothing white.
+        assert_eq!(px(11, 4), &[BADGE_RED[0], BADGE_RED[1], BADGE_RED[2], 255]);
+        assert!(!out.chunks(4).any(|p| p == [255, 255, 255, 255]));
+        assert_eq!(badged(&base, 64, 64, 24).len(), 24 * 24 * 4);
     }
 
     #[test]
