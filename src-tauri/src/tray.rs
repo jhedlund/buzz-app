@@ -128,9 +128,33 @@ static OVERLAY: Mutex<Option<(Vec<u8>, u32)>> = Mutex::new(None);
 /// put back.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn remember_overlay(overlay: Option<&[u8]>, size: u32) {
-    if let Ok(mut current) = OVERLAY.lock() {
-        *current = overlay.map(|rgba| (rgba.to_vec(), size));
+/// Draws `overlay` on the window's taskbar button and remembers it. The
+/// cache stays locked while the overlay is handed to the window, so this and
+/// a restore reach the window in the order they read the cache.
+pub(crate) fn set_overlay<R: Runtime>(
+    window: &tauri::Window<R>,
+    overlay: Option<&[u8]>,
+    size: u32,
+) -> tauri::Result<()> {
+    let mut current = OVERLAY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    window.set_overlay_icon(overlay.map(|rgba| tauri::image::Image::new(rgba, size, size)))?;
+    *current = overlay.map(|rgba| (rgba.to_vec(), size));
+    Ok(())
+}
+
+/// Draws the remembered overlay, read now rather than when the redraw was
+/// scheduled, so a badge cleared in between stays cleared.
+fn redraw_overlay<R: Runtime>(window: &tauri::Window<R>) {
+    let current = OVERLAY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let icon = current
+        .as_ref()
+        .map(|(rgba, size)| tauri::image::Image::new(rgba, *size, *size));
+    if let Err(error) = window.set_overlay_icon(icon) {
+        eprintln!("Could not restore the taskbar badge: {error}");
     }
 }
 
@@ -146,21 +170,16 @@ pub(crate) fn restore_overlay<R: Runtime>(window: &tauri::Window<R>) {
     if !HIDDEN.swap(false, Ordering::AcqRel) {
         return;
     }
-    let apply = |window: &tauri::Window<R>| {
-        let current = OVERLAY.lock().ok().and_then(|current| current.clone());
-        if let Some((rgba, size)) = current {
-            if let Err(error) =
-                window.set_overlay_icon(Some(tauri::image::Image::new(&rgba, size, size)))
-            {
-                eprintln!("Could not restore the taskbar badge: {error}");
-            }
-        }
-    };
-    apply(window);
+    redraw_overlay(window);
     let window = window.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));
-        apply(&window);
+        let target = window.clone();
+        // On the main thread, like the badge command, so the two cannot
+        // interleave.
+        if let Err(error) = window.run_on_main_thread(move || redraw_overlay(&target)) {
+            eprintln!("Could not restore the taskbar badge: {error}");
+        }
     });
 }
 
@@ -416,6 +435,28 @@ mod tests {
         assert_eq!(tooltip(None), "Buzz");
         assert_eq!(tooltip(Some("•")), "Buzz: unread messages");
         assert_eq!(tooltip(Some("12")), "Buzz: 12 unread");
+    }
+
+    #[test]
+    fn a_redraw_draws_the_badge_as_it_is_when_it_runs() {
+        let app = tauri::test::mock_builder()
+            .build(crate::app_context())
+            .expect("mock app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("mock window");
+        let window = window.as_ref().window();
+        let cached = || OVERLAY.lock().unwrap().clone();
+        set_overlay(&window, Some(&[1, 2, 3, 4]), 1).unwrap();
+        // A redraw is scheduled while the badge shows, then the badge clears
+        // before it runs: it must not bring the old badge back.
+        set_overlay(&window, None, 1).unwrap();
+        redraw_overlay(&window);
+        assert_eq!(cached(), None);
+        set_overlay(&window, Some(&[5, 6, 7, 8]), 1).unwrap();
+        redraw_overlay(&window);
+        assert_eq!(cached(), Some((vec![5, 6, 7, 8], 1)));
+        set_overlay(&window, None, 1).unwrap();
     }
 
     #[test]
