@@ -99,8 +99,9 @@ pub(crate) mod overlay {
     const RED: [u8; 3] = [0xD1, 0x34, 0x38];
 
     /// The size Windows draws an overlay at: its small-icon size, 16 at 100%
-    /// scaling. Drawing at that size keeps the digits on whole pixels rather
-    /// than leaving Windows to shrink them.
+    /// scaling, and never smaller, since "99+" needs 13 columns. Drawing at
+    /// that size keeps the digits on whole pixels rather than leaving Windows
+    /// to shrink them.
     #[cfg(target_os = "windows")]
     pub(crate) fn size() -> u32 {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
@@ -108,7 +109,7 @@ pub(crate) mod overlay {
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
         u32::try_from(size)
             .ok()
-            .filter(|size| (12..=64).contains(size))
+            .filter(|size| (16..=64).contains(size))
             .unwrap_or(16)
     }
 
