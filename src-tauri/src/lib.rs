@@ -1653,11 +1653,15 @@ pub fn run() {
             // Hide only when that icon exists, or the window could not come back.
             #[cfg(windows)]
             if window.label() == "main" && tray::installed(window.app_handle()) {
+                if let tauri::WindowEvent::Focused(true) = event {
+                    tray::restore_overlay(window);
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     if let Err(error) = window.hide() {
                         eprintln!("Could not close Buzz window: {error}");
                     } else {
+                        tray::hidden();
                         tray::hint_first_close(window.app_handle());
                     }
                     return;
