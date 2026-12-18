@@ -5,7 +5,16 @@
 //! click opens Buzz, and its menu offers Open and Quit. Once the window is
 //! hidden it is the way to quit, since Alt+F4 and the taskbar's Close only
 //! close the window.
-use std::{fs::OpenOptions, io::ErrorKind, path::Path};
+use std::{
+    fs::OpenOptions,
+    io::ErrorKind,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -79,29 +88,80 @@ pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
 /// Puts the taskbar's unread badge on Buzz's icon too, and says what it means
 /// in the tooltip. Without the icon there is nothing to badge.
-pub(crate) fn show_badge<R: Runtime>(
-    app: &AppHandle<R>,
-    label: Option<&str>,
-    overlay: Option<&[u8]>,
-    overlay_size: u32,
-) -> tauri::Result<()> {
+pub(crate) fn show_badge<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> tauri::Result<()> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
     let Some(icon) = app.default_window_icon() else {
         return Ok(());
     };
-    let (width, height) = (icon.width(), icon.height());
-    let image = match overlay {
-        Some(overlay) => tauri::image::Image::new_owned(
-            badged(icon.rgba(), width, height, overlay, overlay_size),
-            width,
-            height,
-        ),
+    let image = match label {
+        Some(label) => {
+            let size = small_icon_size();
+            tauri::image::Image::new_owned(
+                badged(icon.rgba(), icon.width(), icon.height(), size, label),
+                size,
+                size,
+            )
+        }
         None => icon.clone().to_owned(),
     };
     tray.set_icon(Some(image))?;
     tray.set_tooltip(Some(tooltip(label)))
+}
+
+/// The notification area's icon size in pixels: 16 at 100% scaling.
+fn small_icon_size() -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    // SAFETY: GetSystemMetrics takes no pointers and has no preconditions.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    u32::try_from(size)
+        .ok()
+        .filter(|size| (12..=64).contains(size))
+        .unwrap_or(16)
+}
+
+/// The taskbar overlay last drawn, and its side. Hiding the window removes
+/// its taskbar button, and Windows forgets the overlay with it.
+static OVERLAY: Mutex<Option<(Vec<u8>, u32)>> = Mutex::new(None);
+/// Whether the window was closed to this icon since the overlay was last
+/// put back.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn remember_overlay(overlay: Option<&[u8]>, size: u32) {
+    if let Ok(mut current) = OVERLAY.lock() {
+        *current = overlay.map(|rgba| (rgba.to_vec(), size));
+    }
+}
+
+/// The window closed to this icon, taking its taskbar button with it.
+pub(crate) fn hidden() {
+    HIDDEN.store(true, Ordering::Release);
+}
+
+/// The window is shown again with a new taskbar button: draw the badge on it.
+/// Explorer creates the button asynchronously, so draw it once more shortly
+/// after in case the first attempt landed before the button existed.
+pub(crate) fn restore_overlay<R: Runtime>(window: &tauri::Window<R>) {
+    if !HIDDEN.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let apply = |window: &tauri::Window<R>| {
+        let current = OVERLAY.lock().ok().and_then(|current| current.clone());
+        if let Some((rgba, size)) = current {
+            if let Err(error) =
+                window.set_overlay_icon(Some(tauri::image::Image::new(&rgba, size, size)))
+            {
+                eprintln!("Could not restore the taskbar badge: {error}");
+            }
+        }
+    };
+    apply(window);
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        apply(&window);
+    });
 }
 
 fn tooltip(label: Option<&str>) -> String {
@@ -112,44 +172,118 @@ fn tooltip(label: Option<&str>) -> String {
     }
 }
 
-/// `base` with the square `overlay` drawn over its lower-right corner, at
-/// the share of the icon a taskbar overlay takes.
-fn badged(base: &[u8], width: u32, height: u32, overlay: &[u8], overlay_size: u32) -> Vec<u8> {
-    let mut out = base.to_vec();
-    let side = (width.min(height) * 5 / 8).max(1);
-    let (left, top) = (width - side, height - side);
-    // 4x4 samples per pixel, so the badge resamples cleanly in either direction.
+/// `base` resampled to `size` pixels with the badge in its top-right corner,
+/// where the taskbar shows its own. The badge is drawn at the final size, not
+/// scaled down from a larger one, so its digit stays sharp; at this size two
+/// digits don't fit, so 10 and up read "9+".
+fn badged(base: &[u8], width: u32, height: u32, size: u32, label: &str) -> Vec<u8> {
+    let mut out = resample(base, width, height, size);
+    let side = (size * 5 + 4) / 8;
+    let left = size - side;
+    let radius = side as f32 / 2.0;
     for y in 0..side {
         for x in 0..side {
-            let mut sum = [0f32; 4];
+            let mut covered = 0u32;
             for sy in 0..4 {
                 for sx in 0..4 {
-                    let u = ((x as f32 + (sx as f32 + 0.5) / 4.0) * overlay_size as f32
-                        / side as f32) as u32;
-                    let v = ((y as f32 + (sy as f32 + 0.5) / 4.0) * overlay_size as f32
-                        / side as f32) as u32;
-                    let i = ((v.min(overlay_size - 1) * overlay_size + u.min(overlay_size - 1)) * 4)
-                        as usize;
-                    let a = overlay[i + 3] as f32 / 255.0;
+                    let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - radius;
+                    let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - radius;
+                    if dx * dx + dy * dy <= radius * radius {
+                        covered += 1;
+                    }
+                }
+            }
+            if covered > 0 {
+                let i = ((y * size + left + x) * 4) as usize;
+                over(&mut out[i..i + 4], BADGE_RED, covered as f32 / 16.0);
+            }
+        }
+    }
+    let text = match label.chars().count() {
+        1 => label,
+        _ => "9+",
+    };
+    let glyphs: Vec<[u8; 5]> = text
+        .chars()
+        .filter_map(crate::dock::overlay::glyph)
+        .collect();
+    if glyphs.is_empty() {
+        return out;
+    }
+    let columns = (glyphs.len() * 4 - 1) as u32;
+    let scale = (1..=4)
+        .rev()
+        .find(|scale| columns * scale + 2 <= side && 5 * scale + 4 <= side)
+        .unwrap_or(1);
+    let text_left = left + side.saturating_sub(columns * scale).div_ceil(2);
+    let text_top = side.saturating_sub(5 * scale).div_ceil(2);
+    for (n, rows) in glyphs.iter().enumerate() {
+        for (row, bits) in rows.iter().enumerate() {
+            for col in 0..3 {
+                if bits & (4 >> col) == 0 {
+                    continue;
+                }
+                for py in 0..scale {
+                    for px in 0..scale {
+                        let x = text_left + (n as u32 * 4 + col) * scale + px;
+                        let y = text_top + row as u32 * scale + py;
+                        if x < size && y < size {
+                            let i = ((y * size + x) * 4) as usize;
+                            out[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+const BADGE_RED: [u8; 3] = [0xD1, 0x34, 0x38];
+
+/// `color` at `alpha` over the straight-alpha pixel `dst`.
+fn over(dst: &mut [u8], color: [u8; 3], alpha: f32) {
+    let dst_a = dst[3] as f32 / 255.0;
+    let a = alpha + dst_a * (1.0 - alpha);
+    for c in 0..3 {
+        let mixed = color[c] as f32 * alpha + dst[c] as f32 * dst_a * (1.0 - alpha);
+        dst[c] = (mixed / a).round().min(255.0) as u8;
+    }
+    dst[3] = (a * 255.0).round() as u8;
+}
+
+/// A box-filtered square copy of the RGBA image, `size` pixels a side.
+fn resample(rgba: &[u8], width: u32, height: u32, size: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        let (y0, y1) = (
+            y * height / size,
+            ((y + 1) * height / size).max(y * height / size + 1),
+        );
+        for x in 0..size {
+            let (x0, x1) = (
+                x * width / size,
+                ((x + 1) * width / size).max(x * width / size + 1),
+            );
+            let mut sum = [0f64; 4];
+            for sy in y0..y1.min(height) {
+                for sx in x0..x1.min(width) {
+                    let i = ((sy * width + sx) * 4) as usize;
+                    let a = rgba[i + 3] as f64;
                     for c in 0..3 {
-                        sum[c] += overlay[i + c] as f32 * a;
+                        sum[c] += rgba[i + c] as f64 * a;
                     }
                     sum[3] += a;
                 }
             }
-            let src_a = sum[3] / 16.0;
-            if src_a == 0.0 {
-                continue;
+            let count = ((y1.min(height) - y0) * (x1.min(width) - x0)) as f64;
+            let i = ((y * size + x) * 4) as usize;
+            if sum[3] > 0.0 {
+                for c in 0..3 {
+                    out[i + c] = (sum[c] / sum[3]).round() as u8;
+                }
             }
-            let i = (((top + y) * width + left + x) * 4) as usize;
-            let dst_a = out[i + 3] as f32 / 255.0;
-            let a = src_a + dst_a * (1.0 - src_a);
-            for c in 0..3 {
-                let src = sum[c] / 16.0; // premultiplied
-                let dst = out[i + c] as f32 * dst_a;
-                out[i + c] = ((src + dst * (1.0 - src_a)) / a).round().min(255.0) as u8;
-            }
-            out[i + 3] = (a * 255.0).round() as u8;
+            out[i + 3] = (sum[3] / count).round() as u8;
         }
     }
     out
@@ -230,29 +364,51 @@ mod tests {
         assert!(installed(app.handle()));
     }
 
-    #[test]
-    fn badge_covers_the_lower_right_corner_only() {
-        let (w, h) = (32, 32);
-        let base: Vec<u8> = [10, 20, 30, 255].repeat((w * h) as usize);
-        let overlay: Vec<u8> = [200, 0, 0, 255].repeat(16 * 16);
-        let out = badged(&base, w, h, &overlay, 16);
-        let px = |x: u32, y: u32| &out[((y * w + x) * 4) as usize..][..4];
-        assert_eq!(px(0, 0), &[10, 20, 30, 255]);
-        assert_eq!(px(11, 31), &[10, 20, 30, 255], "left of the badge");
-        assert_eq!(px(31, 11), &[10, 20, 30, 255], "above the badge");
-        assert_eq!(px(12, 12), &[200, 0, 0, 255]);
-        assert_eq!(px(31, 31), &[200, 0, 0, 255]);
+    fn white(rgba: &[u8], size: u32) -> Vec<(u32, u32)> {
+        rgba.chunks(4)
+            .enumerate()
+            .filter(|(_, p)| p == &[255, 255, 255, 255])
+            .map(|(i, _)| (i as u32 % size, i as u32 / size))
+            .collect()
     }
 
     #[test]
-    fn badge_keeps_the_icon_through_transparent_overlay_and_onto_a_clear_icon() {
-        let clear = vec![0u8; 8 * 8 * 4];
-        let half: Vec<u8> = [255, 255, 255, 128].repeat(4);
-        let out = badged(&clear, 8, 8, &half, 2);
-        assert_eq!(&out[(7 * 8 + 7) * 4..][..4], &[255, 255, 255, 128]);
-        let base: Vec<u8> = [10, 20, 30, 255].repeat(64);
-        let none = vec![0u8; 2 * 2 * 4];
-        assert_eq!(badged(&base, 8, 8, &none, 2), base);
+    fn tray_badge_sits_top_right_at_the_tray_size_with_a_sharp_digit() {
+        let base: Vec<u8> = [10, 20, 30, 255].repeat(64 * 64);
+        let out = badged(&base, 64, 64, 16, "1");
+        assert_eq!(out.len(), 16 * 16 * 4);
+        let px = |x: u32, y: u32| &out[((y * 16 + x) * 4) as usize..][..4];
+        assert_eq!(px(0, 15), &[10, 20, 30, 255], "bottom-left keeps the icon");
+        assert_eq!(px(0, 0), &[10, 20, 30, 255], "top-left keeps the icon");
+        assert_eq!(
+            px(15, 15),
+            &[10, 20, 30, 255],
+            "bottom-right keeps the icon"
+        );
+        assert_eq!(&px(8, 5)[..3], &BADGE_RED, "disc fills its middle");
+        let digit = white(&out, 16);
+        // "1" is 8 pixels of the 3x5 font at 1:1.
+        assert_eq!(digit.len(), 8);
+        assert!(digit.iter().all(|&(x, y)| x >= 6 && y < 10));
+    }
+
+    #[test]
+    fn tray_badge_shows_nine_plus_for_two_digits_and_no_digit_for_the_dot() {
+        let base = vec![0u8; 32 * 32 * 4];
+        let nine_plus = badged(&base, 32, 32, 16, "9+");
+        assert_eq!(badged(&base, 32, 32, 16, "42"), nine_plus);
+        assert_eq!(badged(&base, 32, 32, 16, "99+"), nine_plus);
+        assert!(white(&badged(&base, 32, 32, 16, "•"), 16).is_empty());
+        // Larger tray icons scale the digit up while it still fits the disc.
+        assert_eq!(white(&badged(&base, 32, 32, 32, "1"), 32).len(), 8 * 3 * 3);
+    }
+
+    #[test]
+    fn resample_averages_without_darkening_transparent_edges() {
+        let mut half = [255u8, 0, 0, 255].repeat(2);
+        half.extend([0, 0, 0, 0].repeat(2));
+        // 2x2: top row opaque red, bottom row clear, to one pixel.
+        assert_eq!(resample(&half, 2, 2, 1), vec![255, 0, 0, 128]);
     }
 
     #[test]

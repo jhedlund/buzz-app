@@ -62,15 +62,10 @@ pub(crate) fn unread_indicator_set<R: tauri::Runtime>(
                     .map(|rgba| tauri::image::Image::new(rgba, overlay::SIZE, overlay::SIZE)),
             )
             .map_err(|e| e.to_string())?;
+        crate::tray::remember_overlay(overlay.as_deref(), overlay::SIZE);
         // A closed window leaves the taskbar, so the notification-area icon
         // carries the same badge.
-        crate::tray::show_badge(
-            window.app_handle(),
-            label.as_deref(),
-            overlay.as_deref(),
-            overlay::SIZE,
-        )
-        .map_err(|e| e.to_string())
+        crate::tray::show_badge(window.app_handle(), label.as_deref()).map_err(|e| e.to_string())
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -105,12 +100,12 @@ pub(crate) async fn dock_permission<R: tauri::Runtime>(
 
 /// The taskbar overlay: a red disc holding the count, or empty for the dot.
 #[cfg(any(target_os = "windows", test))]
-mod overlay {
+pub(crate) mod overlay {
     /// Windows shows overlays at 16px at 100% scaling; 32px stays sharp at 200%.
     pub(super) const SIZE: u32 = 32;
     const RED: [u8; 3] = [0xD1, 0x34, 0x38];
     /// 3x5 glyphs, one row per entry, high bit on the left.
-    fn glyph(c: char) -> Option<[u8; 5]> {
+    pub(crate) fn glyph(c: char) -> Option<[u8; 5]> {
         Some(match c {
             '0' => [7, 5, 5, 5, 7],
             '1' => [2, 6, 2, 2, 7],
