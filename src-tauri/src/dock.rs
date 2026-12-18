@@ -53,12 +53,13 @@ pub(crate) fn unread_indicator_set<R: tauri::Runtime>(
     #[cfg(target_os = "windows")]
     return {
         use tauri::Manager;
+        let size = overlay::size();
         let label = badge_label(unread, label)?;
-        let overlay = label.as_deref().map(overlay::render);
-        crate::tray::set_overlay(&window.as_ref().window(), overlay.as_deref(), overlay::SIZE)
+        let overlay = label.as_deref().map(|label| overlay::render(label, size));
+        crate::tray::set_overlay(&window.as_ref().window(), overlay.as_deref(), size)
             .map_err(|e| e.to_string())?;
         // A closed window leaves the taskbar, so the notification-area icon
-        // carries the same badge.
+        // shows that something is unread.
         crate::tray::show_badge(window.app_handle(), label.as_deref()).map_err(|e| e.to_string())
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -95,31 +96,46 @@ pub(crate) async fn dock_permission<R: tauri::Runtime>(
 /// The taskbar overlay: a red disc holding the count, or empty for the dot.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod overlay {
-    /// Windows shows overlays at 16px at 100% scaling; 32px stays sharp at 200%.
-    pub(super) const SIZE: u32 = 32;
     const RED: [u8; 3] = [0xD1, 0x34, 0x38];
-    /// 3x5 glyphs, one row per entry, high bit on the left.
-    pub(crate) fn glyph(c: char) -> Option<[u8; 5]> {
+
+    /// The size Windows draws an overlay at: its small-icon size, 16 at 100%
+    /// scaling. Drawing at that size keeps the digits on whole pixels rather
+    /// than leaving Windows to shrink them.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn size() -> u32 {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        // SAFETY: GetSystemMetrics takes no pointers and has no preconditions.
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        u32::try_from(size)
+            .ok()
+            .filter(|size| (12..=64).contains(size))
+            .unwrap_or(16)
+    }
+
+    /// A 4x7 glyph ('+' is 3 wide): its width and rows, leftmost column in
+    /// bit 3.
+    fn glyph(c: char) -> Option<(usize, [u8; 7])> {
         Some(match c {
-            '0' => [7, 5, 5, 5, 7],
-            '1' => [2, 6, 2, 2, 7],
-            '2' => [7, 1, 7, 4, 7],
-            '3' => [7, 1, 7, 1, 7],
-            '4' => [5, 5, 7, 1, 1],
-            '5' => [7, 4, 7, 1, 7],
-            '6' => [7, 4, 7, 5, 7],
-            '7' => [7, 1, 1, 1, 1],
-            '8' => [7, 5, 7, 5, 7],
-            '9' => [7, 5, 7, 1, 7],
-            '+' => [0, 2, 7, 2, 0],
+            '0' => (4, [6, 9, 9, 9, 9, 9, 6]),
+            '1' => (4, [2, 6, 2, 2, 2, 2, 7]),
+            '2' => (4, [6, 9, 1, 2, 4, 8, 15]),
+            '3' => (4, [6, 9, 1, 6, 1, 9, 6]),
+            '4' => (4, [2, 6, 10, 10, 15, 2, 2]),
+            '5' => (4, [15, 8, 14, 1, 1, 9, 6]),
+            '6' => (4, [6, 8, 14, 9, 9, 9, 6]),
+            '7' => (4, [15, 1, 2, 2, 4, 4, 4]),
+            '8' => (4, [6, 9, 9, 6, 9, 9, 6]),
+            '9' => (4, [6, 9, 9, 7, 1, 1, 6]),
+            '+' => (3, [0, 0, 4, 14, 4, 0, 0]),
             _ => return None,
         })
     }
 
-    pub(super) fn render(label: &str) -> Vec<u8> {
-        let size = SIZE as usize;
+    /// The overlay, `size` pixels a side, as RGBA.
+    pub(crate) fn render(label: &str, size: u32) -> Vec<u8> {
+        let size = size as usize;
         let mut rgba = vec![0u8; size * size * 4];
-        // 4x4 supersampling keeps the disc edge smooth once Windows scales it.
+        // 4x4 supersampling keeps the disc edge smooth.
         let radius = size as f32 / 2.0;
         for y in 0..size {
             for x in 0..size {
@@ -138,34 +154,34 @@ pub(crate) mod overlay {
                 rgba[i + 3] = (covered * 255 / 16) as u8;
             }
         }
-        let glyphs: Vec<[u8; 5]> = label.chars().filter_map(glyph).collect();
+        let glyphs: Vec<(usize, [u8; 7])> = label.chars().filter_map(glyph).collect();
         if glyphs.is_empty() {
             return rgba;
         }
-        let scale = match glyphs.len() {
-            1 => 4,
-            2 => 3,
-            _ => 2,
-        };
-        let width = (glyphs.len() * 4 - 1) * scale;
-        let left = (size - width) / 2;
-        let top = (size - 5 * scale) / 2;
-        for (n, rows) in glyphs.iter().enumerate() {
+        // Whole-pixel scale only, so every stroke stays sharp.
+        let scale = (size / 16).max(1);
+        let columns = glyphs.iter().map(|(width, _)| width + 1).sum::<usize>() - 1;
+        let left = size.saturating_sub(columns * scale) / 2;
+        let top = size.saturating_sub(7 * scale).div_ceil(2);
+        let mut x0 = left;
+        for (width, rows) in &glyphs {
             for (row, bits) in rows.iter().enumerate() {
-                for col in 0..3 {
-                    if bits & (4 >> col) == 0 {
+                for col in 0..*width {
+                    if bits & (8 >> col) == 0 {
                         continue;
                     }
                     for py in 0..scale {
                         for px in 0..scale {
-                            let x = left + (n * 4 + col) * scale + px;
-                            let y = top + row * scale + py;
-                            let i = (y * size + x) * 4;
-                            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                            let (x, y) = (x0 + col * scale + px, top + row * scale + py);
+                            if x < size && y < size {
+                                let i = (y * size + x) * 4;
+                                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                            }
                         }
                     }
                 }
             }
+            x0 += (width + 1) * scale;
         }
         rgba
     }
@@ -175,8 +191,7 @@ pub(crate) mod overlay {
 mod tests {
     use super::{badge_label, overlay};
 
-    fn white(rgba: &[u8]) -> Vec<(usize, usize)> {
-        let size = overlay::SIZE as usize;
+    fn white(rgba: &[u8], size: usize) -> Vec<(usize, usize)> {
         rgba.chunks(4)
             .enumerate()
             .filter(|(_, p)| p == &[255, 255, 255, 255])
@@ -186,26 +201,44 @@ mod tests {
 
     #[test]
     fn overlay_draws_a_plain_disc_for_the_dot_and_keeps_counts_inside_it() {
-        let size = overlay::SIZE as usize;
-        let dot = overlay::render("•");
-        assert_eq!(dot.len(), size * size * 4);
-        assert!(white(&dot).is_empty());
-        let centre = (size / 2 * size + size / 2) * 4;
-        assert_eq!(dot[centre + 3], 255);
-        assert_eq!(dot[3], 0, "corners stay transparent");
-        let r = size as f32 / 2.0;
-        for label in ["1", "8", "42", "99", "99+"] {
-            let text = white(&overlay::render(label));
-            assert!(!text.is_empty(), "{label} draws text");
-            for (x, y) in text {
-                let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
-                assert!(
-                    dx * dx + dy * dy < (r - 1.0) * (r - 1.0),
-                    "{label} at {x},{y}"
-                );
+        for size in [16usize, 20, 24, 32] {
+            let dot = overlay::render("•", size as u32);
+            assert_eq!(dot.len(), size * size * 4);
+            assert!(white(&dot, size).is_empty());
+            assert_eq!(dot[(size / 2 * size + size / 2) * 4 + 3], 255);
+            assert_eq!(dot[3], 0, "corners stay transparent");
+            let r = size as f32 / 2.0;
+            for label in ["1", "2", "8", "42", "99", "99+"] {
+                let text = white(&overlay::render(label, size as u32), size);
+                assert!(!text.is_empty(), "{label} draws text at {size}");
+                for (x, y) in text {
+                    let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+                    assert!(dx * dx + dy * dy < r * r, "{label} at {x},{y} in {size}");
+                }
             }
         }
-        assert_ne!(white(&overlay::render("42")), white(&overlay::render("24")));
+        assert_ne!(
+            white(&overlay::render("42", 16), 16),
+            white(&overlay::render("24", 16), 16)
+        );
+    }
+
+    #[test]
+    fn overlay_digits_land_on_whole_pixels_at_the_small_icon_size() {
+        let two = white(&overlay::render("2", 16), 16);
+        let rows: Vec<String> = (5..12)
+            .map(|y| {
+                (6..10)
+                    .map(|x| if two.contains(&(x, y)) { '#' } else { '.' })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [".##.", "#..#", "...#", "..#.", ".#..", "#...", "####"]
+        );
+        // At 200% each stroke is two pixels wide, never blurred.
+        assert_eq!(white(&overlay::render("2", 32), 32).len(), two.len() * 4);
     }
 
     #[test]
