@@ -138,7 +138,8 @@ it("offers missing-badge setup only as an explicit action", async () => {
   expect(h.permission.mock.calls).toEqual([[false], [true]]);
 });
 it.each([
-  [true, "Win32"],
+  [true, "Linux x86_64"],
+  [false, "Win32"],
   [false, "MacIntel"],
 ] as const)(
   "hides Dock settings and makes no IPC calls for native=%s platform=%s",
@@ -160,6 +161,49 @@ it.each([
     expect(invoke).not.toHaveBeenCalled();
   },
 );
+
+it("shows the Windows taskbar badge without permission controls", async () => {
+  vi.stubGlobal("navigator", { platform: "Win32" });
+  invoke.mockImplementation(async (command: string) =>
+    command === "dock_permission" ? "enabled" : undefined,
+  );
+  const indicator = createUnreadIndicator();
+  cleanups.push(indicator.dispose);
+  render(<UnreadIndicatorSettings indicator={indicator} />, {
+    wrapper: ToastProvider,
+  });
+  await act(async () => {
+    await indicator.refresh();
+    indicator.setActivity(4);
+  });
+  expect(
+    screen.getByRole("heading", { name: "Taskbar unread badge" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("switch", {
+      name: "Show a dot for other unread messages",
+    }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Dock/)).not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenLastCalledWith("unread_indicator_set", {
+      unread: true,
+      label: "4",
+    }),
+  );
+  await act(async () => {
+    indicator.setActivity(0);
+    indicator.setUnread(true);
+  });
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenLastCalledWith("unread_indicator_set", {
+      unread: true,
+      label: null,
+    }),
+  );
+  expect(invoke).not.toHaveBeenCalledWith("open_notification_settings");
+});
 
 it("shows a Dock write error and retries through the existing permission check", async () => {
   const set = vi.fn(async (_label: string | null) => {});

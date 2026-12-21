@@ -5,7 +5,16 @@
 //! click opens Buzz, and its menu offers Open and Quit. Once the window is
 //! hidden it is the way to quit, since Alt+F4 and the taskbar's Close only
 //! close the window.
-use std::{fs::OpenOptions, io::ErrorKind, path::Path};
+use std::{
+    fs::OpenOptions,
+    io::ErrorKind,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -75,6 +84,180 @@ pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// Marks Buzz's icon with a red dot while anything is unread; the tooltip
+/// gives the count. A number is too small to read at this size. Without the
+/// icon there is nothing to mark.
+pub(crate) fn show_badge<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let Some(icon) = app.default_window_icon() else {
+        return Ok(());
+    };
+    let image = match label {
+        Some(_) => {
+            let size = crate::dock::overlay::size();
+            tauri::image::Image::new_owned(
+                badged(icon.rgba(), icon.width(), icon.height(), size),
+                size,
+                size,
+            )
+        }
+        None => icon.clone().to_owned(),
+    };
+    tray.set_icon(Some(image))?;
+    tray.set_tooltip(Some(tooltip(label)))
+}
+
+/// The taskbar overlay last drawn, and its side. Hiding the window removes
+/// its taskbar button, and Windows forgets the overlay with it.
+static OVERLAY: Mutex<Option<(Vec<u8>, u32)>> = Mutex::new(None);
+/// Whether the window was closed to this icon since the overlay was last
+/// put back.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Draws `overlay` on the window's taskbar button and remembers it. The
+/// cache stays locked while the overlay is handed to the window, so this and
+/// a restore reach the window in the order they read the cache.
+pub(crate) fn set_overlay<R: Runtime>(
+    window: &tauri::Window<R>,
+    overlay: Option<&[u8]>,
+    size: u32,
+) -> tauri::Result<()> {
+    let mut current = OVERLAY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    window.set_overlay_icon(overlay.map(|rgba| tauri::image::Image::new(rgba, size, size)))?;
+    *current = overlay.map(|rgba| (rgba.to_vec(), size));
+    Ok(())
+}
+
+/// Draws the remembered overlay, read now rather than when the redraw was
+/// scheduled, so a badge cleared in between stays cleared.
+fn redraw_overlay<R: Runtime>(window: &tauri::Window<R>) {
+    let current = OVERLAY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let icon = current
+        .as_ref()
+        .map(|(rgba, size)| tauri::image::Image::new(rgba, *size, *size));
+    if let Err(error) = window.set_overlay_icon(icon) {
+        eprintln!("Could not restore the taskbar badge: {error}");
+    }
+}
+
+/// The window closed to this icon, taking its taskbar button with it.
+pub(crate) fn hidden() {
+    HIDDEN.store(true, Ordering::Release);
+}
+
+/// The window is shown again with a new taskbar button: draw the badge on it.
+/// Explorer creates the button asynchronously, so draw it once more shortly
+/// after in case the first attempt landed before the button existed.
+pub(crate) fn restore_overlay<R: Runtime>(window: &tauri::Window<R>) {
+    if !HIDDEN.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    redraw_overlay(window);
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let target = window.clone();
+        // On the main thread, like the badge command, so the two cannot
+        // interleave.
+        if let Err(error) = window.run_on_main_thread(move || redraw_overlay(&target)) {
+            eprintln!("Could not restore the taskbar badge: {error}");
+        }
+    });
+}
+
+fn tooltip(label: Option<&str>) -> String {
+    match label {
+        None => "Buzz".into(),
+        Some("•") => "Buzz: unread messages".into(),
+        Some(count) => format!("Buzz: {count} unread"),
+    }
+}
+
+/// `base` resampled to `size` pixels with a red dot in its top-right corner,
+/// where the taskbar shows its badge, drawn at the final size so its edge
+/// stays sharp.
+fn badged(base: &[u8], width: u32, height: u32, size: u32) -> Vec<u8> {
+    let mut out = resample(base, width, height, size);
+    let side = (size * 9).div_ceil(16);
+    let left = size - side;
+    let radius = side as f32 / 2.0;
+    for y in 0..side {
+        for x in 0..side {
+            let mut covered = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - radius;
+                    let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - radius;
+                    if dx * dx + dy * dy <= radius * radius {
+                        covered += 1;
+                    }
+                }
+            }
+            if covered > 0 {
+                let i = ((y * size + left + x) * 4) as usize;
+                over(&mut out[i..i + 4], BADGE_RED, covered as f32 / 16.0);
+            }
+        }
+    }
+    out
+}
+
+const BADGE_RED: [u8; 3] = [0xD1, 0x34, 0x38];
+
+/// `color` at `alpha` over the straight-alpha pixel `dst`.
+fn over(dst: &mut [u8], color: [u8; 3], alpha: f32) {
+    let dst_a = dst[3] as f32 / 255.0;
+    let a = alpha + dst_a * (1.0 - alpha);
+    for c in 0..3 {
+        let mixed = color[c] as f32 * alpha + dst[c] as f32 * dst_a * (1.0 - alpha);
+        dst[c] = (mixed / a).round().min(255.0) as u8;
+    }
+    dst[3] = (a * 255.0).round() as u8;
+}
+
+/// A box-filtered square copy of the RGBA image, `size` pixels a side.
+fn resample(rgba: &[u8], width: u32, height: u32, size: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        let (y0, y1) = (
+            y * height / size,
+            ((y + 1) * height / size).max(y * height / size + 1),
+        );
+        for x in 0..size {
+            let (x0, x1) = (
+                x * width / size,
+                ((x + 1) * width / size).max(x * width / size + 1),
+            );
+            let mut sum = [0f64; 4];
+            for sy in y0..y1.min(height) {
+                for sx in x0..x1.min(width) {
+                    let i = ((sy * width + sx) * 4) as usize;
+                    let a = rgba[i + 3] as f64;
+                    for c in 0..3 {
+                        sum[c] += rgba[i + c] as f64 * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            let count = ((y1.min(height) - y0) * (x1.min(width) - x0)) as f64;
+            let i = ((y * size + x) * 4) as usize;
+            if sum[3] > 0.0 {
+                for c in 0..3 {
+                    out[i + c] = (sum[c] / sum[3]).round() as u8;
+                }
+            }
+            out[i + 3] = (sum[3] / count).round() as u8;
+        }
+    }
+    out
 }
 
 /// Whether Buzz's icon is in the notification area, so a closed window can
@@ -150,6 +333,62 @@ mod tests {
         assert!(!installed(app.handle()));
         install(app.handle()).expect("tray icon");
         assert!(installed(app.handle()));
+    }
+
+    #[test]
+    fn tray_badge_is_a_red_dot_top_right_at_the_tray_size() {
+        let base: Vec<u8> = [10, 20, 30, 255].repeat(64 * 64);
+        let out = badged(&base, 64, 64, 16);
+        assert_eq!(out.len(), 16 * 16 * 4);
+        let px = |x: u32, y: u32| &out[((y * 16 + x) * 4) as usize..][..4];
+        assert_eq!(px(0, 15), &[10, 20, 30, 255], "bottom-left keeps the icon");
+        assert_eq!(px(0, 0), &[10, 20, 30, 255], "top-left keeps the icon");
+        assert_eq!(
+            px(15, 15),
+            &[10, 20, 30, 255],
+            "bottom-right keeps the icon"
+        );
+        // A 9px dot centred at (11.5, 4.5): solid red, with nothing white.
+        assert_eq!(px(11, 4), &[BADGE_RED[0], BADGE_RED[1], BADGE_RED[2], 255]);
+        assert!(!out.chunks(4).any(|p| p == [255, 255, 255, 255]));
+        assert_eq!(badged(&base, 64, 64, 24).len(), 24 * 24 * 4);
+    }
+
+    #[test]
+    fn resample_averages_without_darkening_transparent_edges() {
+        let mut half = [255u8, 0, 0, 255].repeat(2);
+        half.extend([0, 0, 0, 0].repeat(2));
+        // 2x2: top row opaque red, bottom row clear, to one pixel.
+        assert_eq!(resample(&half, 2, 2, 1), vec![255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn tooltip_says_what_the_badge_means() {
+        assert_eq!(tooltip(None), "Buzz");
+        assert_eq!(tooltip(Some("•")), "Buzz: unread messages");
+        assert_eq!(tooltip(Some("12")), "Buzz: 12 unread");
+    }
+
+    #[test]
+    fn a_redraw_draws_the_badge_as_it_is_when_it_runs() {
+        let app = tauri::test::mock_builder()
+            .build(crate::app_context())
+            .expect("mock app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("mock window");
+        let window = window.as_ref().window();
+        let cached = || OVERLAY.lock().unwrap().clone();
+        set_overlay(&window, Some(&[1, 2, 3, 4]), 1).unwrap();
+        // A redraw is scheduled while the badge shows, then the badge clears
+        // before it runs: it must not bring the old badge back.
+        set_overlay(&window, None, 1).unwrap();
+        redraw_overlay(&window);
+        assert_eq!(cached(), None);
+        set_overlay(&window, Some(&[5, 6, 7, 8]), 1).unwrap();
+        redraw_overlay(&window);
+        assert_eq!(cached(), Some((vec![5, 6, 7, 8], 1)));
+        set_overlay(&window, None, 1).unwrap();
     }
 
     #[test]
