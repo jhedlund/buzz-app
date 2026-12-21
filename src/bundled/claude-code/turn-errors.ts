@@ -71,7 +71,7 @@ function explained(
       text:
         recovery.mode === "interactive"
           ? `Claude Code is signed out. Head to ${link} to sign in.`
-          : `Claude is missing an API key. Head to ${link} to add one.`,
+          : `Claude isn't signed in. Sign in again with the Claude CLI or add an API key in ${link}.`,
       said: false,
     };
   const kind = classifyClaudeTurnError(raw);

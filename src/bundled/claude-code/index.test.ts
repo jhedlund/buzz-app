@@ -529,7 +529,7 @@ it.each([true, false])(
       );
     // Buzz refused to start Claude: there are no words of Claude's to quote.
     expect(runtime.explain(missing)).toBe(
-      `Claude is missing an API key. Head to [Settings](${settings}) to add one.`,
+      `Claude isn't signed in. Sign in again with the Claude CLI or add an API key in [Settings](${settings}).`,
     );
     expect(runtime.explain("Invalid API key · Fix external API key")).toBe(
       `Anthropic rejected Claude's API key. It may have been revoked or run out of credit. Head to [Settings](${settings}) to replace it.\n\nClaude said:\n> Invalid API key · Fix external API key`,
